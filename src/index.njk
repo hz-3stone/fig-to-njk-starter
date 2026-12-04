@@ -1,0 +1,31 @@
+{# Page: ホーム (source node: 1:1) #}
+{% extends "base.njk" %}
+
+{% block title %}ホーム | {{ site.title }}{% endblock %}
+
+{% block content %}
+  <div class="fig-n-1-1" data-fig-id="1:1">
+    {% include "header.njk" %}
+    <main class="fig-n-1-20" data-fig-id="1:20">
+      <section class="fig-n-1-21" data-fig-id="1:21">
+        <h1 class="fig-n-1-22" data-fig-id="1:22">.fig から a-blog cms (Twig) 互換サイトを生成</h1>
+        <p class="fig-n-1-23" data-fig-id="1:23">AI前処理（AGENT.md）と決定論的ビルドを分離し、保守しやすい Nunjucks テンプレートを自動生成します。</p>
+      </section>
+      <section class="fig-n-1-30" data-fig-id="1:30">
+        <h2 class="fig-n-1-31" data-fig-id="1:31">お知らせ</h2>
+        {# Loop generated from Figma node 1:40 (NewsList) #}
+        {% if figData.news_items %}
+        <ul class="fig-n-1-40" data-fig-id="1:40">
+          {% for item in figData.news_items %}
+          <li class="fig-n-1-41">
+              <p class="fig-n-1-42" data-fig-id="1:42">{{ item.date }}</p>
+              <p class="fig-n-1-43" data-fig-id="1:43">{{ item.title }}</p>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </section>
+    </main>
+    {% include "footer.njk" %}
+  </div>
+{% endblock %}

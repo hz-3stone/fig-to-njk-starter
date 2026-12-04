@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build outputs & temporary parse artifacts
+dist/
+tmp/
+
+# Binary design files and extracted assets (keep .gitkeep)
+design/*.fig
+design/*.deck
+design/*.jam
+src/assets/images/*
+!src/assets/images/.gitkeep
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

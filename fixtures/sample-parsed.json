@@ -1,0 +1,524 @@
+{
+  "sourceFile": "sample-design.fig",
+  "parsedAt": "2026-01-01T00:00:00.000Z",
+  "header": {
+    "prelude": "fig-kiwi",
+    "version": 100
+  },
+  "totalNodeCount": 22,
+  "imageCount": 0,
+  "imageFiles": {},
+  "symbols": [
+    {
+      "id": "9:1",
+      "name": "SiteHeader",
+      "width": 1440,
+      "height": 80,
+      "usageCount": 2,
+      "usedInCanvases": ["Design"]
+    },
+    {
+      "id": "9:2",
+      "name": "SiteFooter",
+      "width": 1440,
+      "height": 120,
+      "usageCount": 2,
+      "usedInCanvases": ["Design"]
+    }
+  ],
+  "canvases": [
+    {
+      "id": "0:1",
+      "name": "Design",
+      "children": [
+        {
+          "id": "1:1",
+          "name": "01_Home（ホーム）",
+          "type": "FRAME",
+          "visible": true,
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 1280,
+          "backgroundColor": "#ffffff",
+          "autoLayout": {
+            "mode": "VERTICAL",
+            "gap": 0,
+            "wrap": false,
+            "padding": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+          },
+          "children": [
+            {
+              "id": "1:10",
+              "name": "Header",
+              "type": "INSTANCE",
+              "symbolId": "9:1",
+              "visible": true,
+              "x": 0,
+              "y": 0,
+              "width": 1440,
+              "height": 80,
+              "backgroundColor": "#111827",
+              "autoLayout": {
+                "mode": "HORIZONTAL",
+                "gap": 24,
+                "wrap": false,
+                "padding": { "top": 20, "right": 40, "bottom": 20, "left": 40 },
+                "primaryAlign": "SPACE_EVENLY",
+                "counterAlign": "CENTER"
+              },
+              "children": [
+                {
+                  "id": "1:11",
+                  "name": "BrandLogo",
+                  "type": "TEXT",
+                  "visible": true,
+                  "x": 40,
+                  "y": 24,
+                  "width": 200,
+                  "height": 32,
+                  "text": "Sample Starter",
+                  "textStyle": {
+                    "fontFamily": "Noto Sans JP",
+                    "fontWeight": 700,
+                    "fontSize": 20,
+                    "color": "#ffffff"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "1:12",
+                  "name": "GlobalNav",
+                  "type": "FRAME",
+                  "visible": true,
+                  "x": 1100,
+                  "y": 24,
+                  "width": 260,
+                  "height": 32,
+                  "autoLayout": {
+                    "mode": "HORIZONTAL",
+                    "gap": 24,
+                    "wrap": false,
+                    "padding": { "top": 0, "right": 0, "bottom": 0, "left": 0 },
+                    "counterAlign": "CENTER"
+                  },
+                  "children": [
+                    {
+                      "id": "1:13",
+                      "name": "NavHome",
+                      "type": "TEXT",
+                      "visible": true,
+                      "x": 0,
+                      "y": 0,
+                      "width": 80,
+                      "height": 24,
+                      "text": "ホーム",
+                      "textStyle": {
+                        "fontSize": 15,
+                        "fontWeight": 500,
+                        "color": "#f9fafb"
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "1:14",
+                      "name": "NavAbout",
+                      "type": "TEXT",
+                      "visible": true,
+                      "x": 104,
+                      "y": 0,
+                      "width": 120,
+                      "height": 24,
+                      "text": "私たちについて",
+                      "textStyle": {
+                        "fontSize": 15,
+                        "fontWeight": 500,
+                        "color": "#f9fafb"
+                      },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "1:20",
+              "name": "MainContent",
+              "type": "FRAME",
+              "visible": true,
+              "x": 0,
+              "y": 80,
+              "width": 1440,
+              "height": 1080,
+              "autoLayout": {
+                "mode": "VERTICAL",
+                "gap": 64,
+                "wrap": false,
+                "padding": { "top": 64, "right": 40, "bottom": 80, "left": 40 }
+              },
+              "children": [
+                {
+                  "id": "1:21",
+                  "name": "HeroSection",
+                  "type": "FRAME",
+                  "visible": true,
+                  "x": 40,
+                  "y": 64,
+                  "width": 1360,
+                  "height": 280,
+                  "backgroundColor": "#f3f4f6",
+                  "borderRadius": "16px",
+                  "autoLayout": {
+                    "mode": "VERTICAL",
+                    "gap": 16,
+                    "wrap": false,
+                    "padding": { "top": 56, "right": 48, "bottom": 56, "left": 48 }
+                  },
+                  "children": [
+                    {
+                      "id": "1:22",
+                      "name": "HeroHeading",
+                      "type": "TEXT",
+                      "visible": true,
+                      "x": 48,
+                      "y": 56,
+                      "width": 800,
+                      "height": 56,
+                      "text": ".fig から a-blog cms (Twig) 互換サイトを生成",
+                      "textStyle": {
+                        "fontSize": 36,
+                        "fontWeight": 700,
+                        "lineHeight": "1.3",
+                        "color": "#111827"
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "1:23",
+                      "name": "HeroLead",
+                      "type": "TEXT",
+                      "visible": true,
+                      "x": 48,
+                      "y": 128,
+                      "width": 760,
+                      "height": 48,
+                      "text": "AI前処理（AGENT.md）と決定論的ビルドを分離し、保守しやすい Nunjucks テンプレートを自動生成します。",
+                      "textStyle": {
+                        "fontSize": 16,
+                        "fontWeight": 400,
+                        "lineHeight": "1.7",
+                        "color": "#4b5563"
+                      },
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "id": "1:30",
+                  "name": "NewsSection",
+                  "type": "FRAME",
+                  "visible": true,
+                  "x": 40,
+                  "y": 408,
+                  "width": 1360,
+                  "height": 420,
+                  "autoLayout": {
+                    "mode": "VERTICAL",
+                    "gap": 24,
+                    "wrap": false,
+                    "padding": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+                  },
+                  "children": [
+                    {
+                      "id": "1:31",
+                      "name": "NewsHeading",
+                      "type": "TEXT",
+                      "visible": true,
+                      "x": 0,
+                      "y": 0,
+                      "width": 320,
+                      "height": 40,
+                      "text": "お知らせ",
+                      "textStyle": {
+                        "fontSize": 28,
+                        "fontWeight": 700,
+                        "color": "#111827"
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "1:40",
+                      "name": "NewsList",
+                      "type": "FRAME",
+                      "visible": true,
+                      "x": 0,
+                      "y": 64,
+                      "width": 1360,
+                      "height": 320,
+                      "autoLayout": {
+                        "mode": "VERTICAL",
+                        "gap": 16,
+                        "wrap": false,
+                        "padding": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+                      },
+                      "children": [
+                        {
+                          "id": "1:41",
+                          "name": "NewsItem 1",
+                          "type": "FRAME",
+                          "visible": true,
+                          "x": 0,
+                          "y": 0,
+                          "width": 1360,
+                          "height": 72,
+                          "backgroundColor": "#ffffff",
+                          "borderColor": "#e5e7eb",
+                          "borderWidth": 1,
+                          "borderRadius": "8px",
+                          "autoLayout": {
+                            "mode": "HORIZONTAL",
+                            "gap": 24,
+                            "wrap": false,
+                            "padding": { "top": 20, "right": 24, "bottom": 20, "left": 24 },
+                            "counterAlign": "CENTER"
+                          },
+                          "children": [
+                            {
+                              "id": "1:42",
+                              "name": "Date",
+                              "type": "TEXT",
+                              "visible": true,
+                              "x": 24,
+                              "y": 24,
+                              "width": 120,
+                              "height": 24,
+                              "text": "2026.01.15",
+                              "textStyle": {
+                                "fontSize": 14,
+                                "fontWeight": 500,
+                                "color": "#6b7280"
+                              },
+                              "children": []
+                            },
+                            {
+                              "id": "1:43",
+                              "name": "Title",
+                              "type": "TEXT",
+                              "visible": true,
+                              "x": 168,
+                              "y": 24,
+                              "width": 640,
+                              "height": 24,
+                              "text": "fig-to-njk-starter v0.1.0 を公開しました",
+                              "textStyle": {
+                                "fontSize": 16,
+                                "fontWeight": 600,
+                                "color": "#111827"
+                              },
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "id": "1:44",
+                          "name": "NewsItem 2",
+                          "type": "FRAME",
+                          "visible": true,
+                          "x": 0,
+                          "y": 88,
+                          "width": 1360,
+                          "height": 72,
+                          "backgroundColor": "#ffffff",
+                          "borderColor": "#e5e7eb",
+                          "borderWidth": 1,
+                          "borderRadius": "8px",
+                          "autoLayout": {
+                            "mode": "HORIZONTAL",
+                            "gap": 24,
+                            "wrap": false,
+                            "padding": { "top": 20, "right": 24, "bottom": 20, "left": 24 },
+                            "counterAlign": "CENTER"
+                          },
+                          "children": [
+                            {
+                              "id": "1:45",
+                              "name": "Date",
+                              "type": "TEXT",
+                              "visible": true,
+                              "x": 24,
+                              "y": 24,
+                              "width": 120,
+                              "height": 24,
+                              "text": "2026.01.10",
+                              "textStyle": {
+                                "fontSize": 14,
+                                "fontWeight": 500,
+                                "color": "#6b7280"
+                              },
+                              "children": []
+                            },
+                            {
+                              "id": "1:46",
+                              "name": "Title",
+                              "type": "TEXT",
+                              "visible": true,
+                              "x": 168,
+                              "y": 24,
+                              "width": 640,
+                              "height": 24,
+                              "text": "a-blog cms Twig 互換テンプレート出力に対応しました",
+                              "textStyle": {
+                                "fontSize": 16,
+                                "fontWeight": 600,
+                                "color": "#111827"
+                              },
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "1:90",
+              "name": "Footer",
+              "type": "INSTANCE",
+              "symbolId": "9:2",
+              "visible": true,
+              "x": 0,
+              "y": 1160,
+              "width": 1440,
+              "height": 120,
+              "backgroundColor": "#111827",
+              "autoLayout": {
+                "mode": "HORIZONTAL",
+                "gap": 16,
+                "wrap": false,
+                "padding": { "top": 40, "right": 40, "bottom": 40, "left": 40 },
+                "primaryAlign": "CENTER",
+                "counterAlign": "CENTER"
+              },
+              "children": [
+                {
+                  "id": "1:91",
+                  "name": "Copyright",
+                  "type": "TEXT",
+                  "visible": true,
+                  "x": 580,
+                  "y": 48,
+                  "width": 280,
+                  "height": 24,
+                  "text": "© 2026 Sample Starter",
+                  "textStyle": {
+                    "fontSize": 14,
+                    "color": "#9ca3af"
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "2:1",
+          "name": "02_About（私たちについて）",
+          "type": "FRAME",
+          "visible": true,
+          "x": 1540,
+          "y": 0,
+          "width": 1440,
+          "height": 900,
+          "backgroundColor": "#ffffff",
+          "autoLayout": {
+            "mode": "VERTICAL",
+            "gap": 0,
+            "wrap": false,
+            "padding": { "top": 0, "right": 0, "bottom": 0, "left": 0 }
+          },
+          "children": [
+            {
+              "id": "2:10",
+              "name": "Header",
+              "type": "INSTANCE",
+              "symbolId": "9:1",
+              "visible": true,
+              "x": 0,
+              "y": 0,
+              "width": 1440,
+              "height": 80,
+              "children": []
+            },
+            {
+              "id": "2:20",
+              "name": "AboutMain",
+              "type": "FRAME",
+              "visible": true,
+              "x": 0,
+              "y": 80,
+              "width": 1440,
+              "height": 700,
+              "autoLayout": {
+                "mode": "VERTICAL",
+                "gap": 24,
+                "wrap": false,
+                "padding": { "top": 64, "right": 40, "bottom": 80, "left": 40 }
+              },
+              "children": [
+                {
+                  "id": "2:21",
+                  "name": "AboutTitle",
+                  "type": "TEXT",
+                  "visible": true,
+                  "x": 40,
+                  "y": 64,
+                  "width": 400,
+                  "height": 48,
+                  "text": "私たちについて",
+                  "textStyle": {
+                    "fontSize": 36,
+                    "fontWeight": 700,
+                    "color": "#111827"
+                  },
+                  "children": []
+                },
+                {
+                  "id": "2:22",
+                  "name": "AboutBody",
+                  "type": "TEXT",
+                  "visible": true,
+                  "x": 40,
+                  "y": 136,
+                  "width": 720,
+                  "height": 64,
+                  "text": "デザイナーに厳格な命名規則を強制せず、AIによるマッピング設計と決定論的ビルドを組み合わせたワークフローを提供します。",
+                  "textStyle": {
+                    "fontSize": 16,
+                    "lineHeight": "1.8",
+                    "color": "#374151"
+                  },
+                  "children": []
+                }
+              ]
+            },
+            {
+              "id": "2:90",
+              "name": "Footer",
+              "type": "INSTANCE",
+              "symbolId": "9:2",
+              "visible": true,
+              "x": 0,
+              "y": 780,
+              "width": 1440,
+              "height": 120,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "nodeIndex": {}
+}

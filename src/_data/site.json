@@ -1,0 +1,20 @@
+{
+  "title": "fig-to-njk-starter Sample",
+  "lang": "ja",
+  "description": "ダミーデータによるビルド検証サンプル",
+  "showPreviewNav": true,
+  "pages": [
+    {
+      "id": "index",
+      "slug": "index",
+      "title": "ホーム",
+      "url": "/"
+    },
+    {
+      "id": "about",
+      "slug": "about",
+      "title": "私たちについて",
+      "url": "/about/"
+    }
+  ]
+}

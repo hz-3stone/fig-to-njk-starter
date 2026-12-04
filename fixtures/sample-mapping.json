@@ -1,0 +1,90 @@
+{
+  "version": "1.0",
+  "site": {
+    "title": "fig-to-njk-starter Sample",
+    "lang": "ja",
+    "description": "ダミーデータによるビルド検証サンプル",
+    "baseLayout": "base.njk"
+  },
+  "source": {
+    "figFile": "sample-design.fig",
+    "canvasId": "0:1",
+    "canvasName": "Design"
+  },
+  "includes": [
+    {
+      "id": "header",
+      "name": "header",
+      "file": "header.njk",
+      "nodeId": "1:10",
+      "tag": "header",
+      "role": "banner",
+      "matchBySymbolId": "9:1"
+    },
+    {
+      "id": "footer",
+      "name": "footer",
+      "file": "footer.njk",
+      "nodeId": "1:90",
+      "tag": "footer",
+      "role": "contentinfo",
+      "matchBySymbolId": "9:2"
+    }
+  ],
+  "pages": [
+    {
+      "id": "index",
+      "slug": "index",
+      "outputFile": "index.njk",
+      "title": "ホーム",
+      "nodeId": "1:1",
+      "layout": "base.njk",
+      "replaceNodes": [
+        { "nodeId": "1:10", "include": "header.njk" },
+        { "nodeId": "1:90", "include": "footer.njk" }
+      ],
+      "loops": [
+        {
+          "nodeId": "1:40",
+          "collection": "news_items",
+          "itemVar": "item",
+          "itemTemplateNodeId": "1:41",
+          "tag": "ul",
+          "itemTag": "li",
+          "fields": [
+            { "nodeId": "1:42", "field": "date", "type": "text" },
+            { "nodeId": "1:43", "field": "title", "type": "text" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "about",
+      "slug": "about",
+      "outputFile": "about.njk",
+      "title": "私たちについて",
+      "nodeId": "2:1",
+      "layout": "base.njk",
+      "replaceNodes": [
+        { "nodeId": "2:10", "include": "header.njk" },
+        { "nodeId": "2:90", "include": "footer.njk" }
+      ]
+    }
+  ],
+  "semanticTags": {
+    "1:20": "main",
+    "1:21": "section",
+    "1:22": "h1",
+    "1:30": "section",
+    "1:31": "h2",
+    "2:20": "main",
+    "2:21": "h1"
+  },
+  "variables": {
+    "1:11": "site.title"
+  },
+  "links": {
+    "1:13": "/",
+    "1:14": "/about/"
+  }
+}

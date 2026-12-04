@@ -1,0 +1,24 @@
+{
+  "name": "fig-to-njk-starter",
+  "version": "0.1.0",
+  "description": "Deterministic .fig to a-blog cms (Twig)-compatible Nunjucks static site starter powered by openfig-core and Eleventy",
+  "type": "module",
+  "scripts": {
+    "parse": "tsx scripts/parse.ts",
+    "generate": "tsx scripts/generate.ts",
+    "dev": "tsx scripts/dev.ts",
+    "build": "tsx scripts/build.ts",
+    "test:fixture": "tsx scripts/test-fixture.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "openfig-core": "^0.4.1"
+  },
+  "devDependencies": {
+    "@11ty/eleventy": "^3.1.2",
+    "@types/node": "^22.0.0",
+    "chokidar": "^4.0.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

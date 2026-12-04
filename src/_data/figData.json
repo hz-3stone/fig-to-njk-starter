@@ -1,0 +1,12 @@
+{
+  "news_items": [
+    {
+      "date": "2026.01.15",
+      "title": "fig-to-njk-starter v0.1.0 を公開しました"
+    },
+    {
+      "date": "2026.01.10",
+      "title": "a-blog cms Twig 互換テンプレート出力に対応しました"
+    }
+  ]
+}

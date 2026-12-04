@@ -1,0 +1,22 @@
+{# Base layout (Nunjucks / Twig common syntax only) #}
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}{{ site.title }}{% endblock %}</title>
+  <link rel="stylesheet" href="/assets/css/reset.css">
+  <link rel="stylesheet" href="/assets/css/generated.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  {% if site.showPreviewNav %}
+  <nav class="fig-site-nav" aria-label="Preview Pages">
+      <a href="/">ホーム</a>
+      <a href="/about/">私たちについて</a>
+  </nav>
+  {% endif %}
+  {% block content %}{% endblock %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>
