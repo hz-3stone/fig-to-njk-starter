@@ -144,18 +144,20 @@ export class CssCollector {
       if (al.wrap) {
         decls.push("flex-wrap: wrap;");
       }
-      if (al.gap > 0) {
+      const isSpaceBetween = al.primaryAlign === "SPACE_EVENLY" || al.primaryAlign === "SPACE_BETWEEN";
+      // In Figma, Auto (space-between) ignores stale stackSpacing values and distributes free space
+      if (al.gap > 0 && !isSpaceBetween) {
         decls.push(`gap: ${al.gap}px;`);
       }
       const effPad = { ...al.padding };
       // When a single child fills the container edge-to-edge in Figma, container padding does not offset it
       if (node.children.length === 1) {
         const only = node.children[0];
-        if (al.mode === "HORIZONTAL" && only.x <= 1 && only.width >= node.width - 1 && node.width > 0) {
+        if (only.x <= 1 && only.width >= node.width - 1 && node.width > 0) {
           effPad.left = 0;
           effPad.right = 0;
         }
-        if (al.mode === "VERTICAL" && only.y <= 1 && only.height >= node.height - 1 && node.height > 0) {
+        if (only.y <= 1 && only.height >= node.height - 1 && node.height > 0) {
           effPad.top = 0;
           effPad.bottom = 0;
         }
@@ -165,7 +167,7 @@ export class CssCollector {
         decls.push(`padding: ${pad};`);
       }
       const jc =
-        al.primaryAlign === "SPACE_EVENLY" && node.children.length === 1
+        isSpaceBetween && node.children.length === 1
           ? "center"
           : mapPrimaryAlign(al.primaryAlign);
       if (jc) {
@@ -197,7 +199,8 @@ export class CssCollector {
     if (!options.isPageRoot && !options.isIncludeRoot) {
       if (node.type === "TEXT") {
         const autoResize = node.textStyle?.autoResize;
-        if (autoResize === "WIDTH_AND_HEIGHT") {
+        const isSingleLine = node.textStyle?.isSingleLine === true;
+        if (autoResize === "WIDTH_AND_HEIGHT" || isSingleLine) {
           decls.push("white-space: nowrap;");
           decls.push("flex-shrink: 0;");
         } else if (isAbsoluteInParent) {
@@ -218,12 +221,14 @@ export class CssCollector {
         const isH = node.autoLayout.mode === "HORIZONTAL";
         const hugW = isH ? isHugSizing(node.autoLayout.primarySizing) : isHugSizing(node.autoLayout.counterSizing);
         const hugH = isH ? isHugSizing(node.autoLayout.counterSizing) : isHugSizing(node.autoLayout.primarySizing);
+        const stretchedW = node.alignSelf === "STRETCH" && parentMode === "auto-v";
+        const stretchedH = node.alignSelf === "STRETCH" && parentMode === "auto-h";
 
         if (isAbsoluteInParent) {
           if (node.width > 0 && !hugW) decls.push(`width: ${node.width}px;`);
           if (node.height > 0 && !hugH) decls.push(`height: ${node.height}px;`);
         } else {
-          if (!hugW && !node.flexGrow && node.alignSelf !== "STRETCH" && node.width > 0) {
+          if (!hugW && !node.flexGrow && !stretchedW && node.width > 0) {
             if (node.width >= 900) {
               decls.push("width: 100%;");
               decls.push(`max-width: ${node.width}px;`);
@@ -232,7 +237,7 @@ export class CssCollector {
               decls.push("flex-shrink: 0;");
             }
           }
-          if (!hugH && node.height > 0) {
+          if (!hugH && !stretchedH && node.height > 0) {
             decls.push(`height: ${node.height}px;`);
           }
         }
@@ -254,7 +259,11 @@ export class CssCollector {
     }
 
     // 5. Visual styles
-    if (node.rotation) {
+    if (node.transformMatrix) {
+      const [a, b, c, d] = node.transformMatrix;
+      decls.push(`transform: matrix(${a}, ${b}, ${c}, ${d}, 0, 0);`);
+      decls.push("transform-origin: 0 0;");
+    } else if (node.rotation) {
       decls.push(`transform: rotate(${node.rotation}deg);`);
       decls.push("transform-origin: top left;");
     }
@@ -265,7 +274,13 @@ export class CssCollector {
       decls.push(`background-image: ${node.backgroundGradient};`);
     }
 
-    if (node.borderColor && node.borderWidth) {
+    if (node.borderColor && node.borderSides) {
+      const { top, right, bottom, left } = node.borderSides;
+      if (top > 0) decls.push(`border-top: ${top}px solid ${node.borderColor};`);
+      if (right > 0) decls.push(`border-right: ${right}px solid ${node.borderColor};`);
+      if (bottom > 0) decls.push(`border-bottom: ${bottom}px solid ${node.borderColor};`);
+      if (left > 0) decls.push(`border-left: ${left}px solid ${node.borderColor};`);
+    } else if (node.borderColor && node.borderWidth) {
       decls.push(`border: ${node.borderWidth}px solid ${node.borderColor};`);
     }
 
@@ -282,15 +297,30 @@ export class CssCollector {
       decls.push(`clip-path: url(#${clipId});`);
     }
 
-    if (typeof node.opacity === "number") {
-      decls.push(`opacity: ${node.opacity};`);
+    const effectiveOpacity =
+      typeof node.opacity === "number" && typeof node.image?.opacity === "number"
+        ? Math.round(node.opacity * node.image.opacity * 100) / 100
+        : node.opacity ?? node.image?.opacity;
+
+    if (typeof effectiveOpacity === "number" && effectiveOpacity < 0.999) {
+      decls.push(`opacity: ${effectiveOpacity};`);
     }
 
     if (node.shadows && node.shadows.length > 0) {
-      const value = node.shadows
-        .map((s) => `${s.inset ? "inset " : ""}${s.x}px ${s.y}px ${s.blur}px ${s.spread}px ${s.color}`)
-        .join(", ");
-      decls.push(`box-shadow: ${value};`);
+      if (node.type === "TEXT") {
+        const textShadows = node.shadows
+          .filter((s) => !s.inset)
+          .map((s) => `${s.x}px ${s.y}px ${s.blur}px ${s.color}`)
+          .join(", ");
+        if (textShadows) {
+          decls.push(`text-shadow: ${textShadows};`);
+        }
+      } else {
+        const value = node.shadows
+          .map((s) => `${s.inset ? "inset " : ""}${s.x}px ${s.y}px ${s.blur}px ${s.spread}px ${s.color}`)
+          .join(", ");
+        decls.push(`box-shadow: ${value};`);
+      }
     }
 
     if (node.type === "TEXT" && node.textStyle) {
@@ -306,6 +336,10 @@ export class CssCollector {
       }
       if (ts.lineHeight) {
         decls.push(`line-height: ${ts.lineHeight};`);
+      }
+      if (ts.leadingTrim === "CAP_HEIGHT") {
+        decls.push("text-box-trim: trim-both;");
+        decls.push("text-box-edge: cap alphabetic;");
       }
       if (ts.letterSpacing) {
         decls.push(`letter-spacing: ${ts.letterSpacing};`);
@@ -410,6 +444,18 @@ figure {
 a {
   color: inherit;
   text-decoration: none;
+}
+
+button {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
 }
 
 .fig-site-nav {

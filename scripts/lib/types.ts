@@ -57,6 +57,8 @@ export interface NormalizedTextStyle {
   textAlign?: "left" | "center" | "right" | "justify";
   color?: string;
   autoResize?: string;
+  isSingleLine?: boolean;
+  leadingTrim?: string;
 }
 
 export interface NormalizedShadow {
@@ -73,6 +75,7 @@ export interface NormalizedImageRef {
   filename: string;
   scaleMode?: string;
   isVideoPoster?: boolean;
+  opacity?: number;
 }
 
 export interface NormalizedSvgPath {
@@ -88,6 +91,13 @@ export interface NormalizedMaskClip {
   matrix: [number, number, number, number, number, number];
 }
 
+export interface NormalizedBorderSides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface NormalizedNode {
   id: string;
   name: string;
@@ -98,6 +108,7 @@ export interface NormalizedNode {
   width: number;
   height: number;
   rotation?: number;
+  transformMatrix?: [number, number, number, number];
   opacity?: number;
   clipsContent?: boolean;
   maskClip?: NormalizedMaskClip;
@@ -110,6 +121,7 @@ export interface NormalizedNode {
   backgroundGradient?: string;
   borderColor?: string;
   borderWidth?: number;
+  borderSides?: NormalizedBorderSides;
   borderRadius?: string;
   shadows?: NormalizedShadow[];
   image?: NormalizedImageRef;

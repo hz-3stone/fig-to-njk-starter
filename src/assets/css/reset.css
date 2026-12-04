@@ -67,6 +67,18 @@ a {
   text-decoration: none;
 }
 
+button {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
 .fig-site-nav {
   display: flex;
   flex-wrap: wrap;

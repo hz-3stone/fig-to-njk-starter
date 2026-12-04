@@ -2,19 +2,23 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from "node:path";
 import {
   extractRenderableGradientFill,
+  getBlobBytes,
   nodeId,
   parseFig,
+  parseVectorNetworkBlob,
   resolveGradientGeometry,
   resolveVectorNodePaths,
   type FigColor,
   type FigDocument,
   type FigNode,
   type FigPaint,
+  type VectorNetwork,
 } from "openfig-core";
 import type {
   LightweightCanvasTree,
   LightweightNode,
   NormalizedAutoLayout,
+  NormalizedBorderSides,
   NormalizedCanvas,
   NormalizedImageRef,
   NormalizedMaskClip,
@@ -167,6 +171,7 @@ function extractImageRef(
           filename: imageFiles[hex],
           scaleMode: (p as unknown as Record<string, unknown>).imageScaleMode as string | undefined,
           isVideoPoster: p.type === "VIDEO" ? true : undefined,
+          opacity: typeof p.opacity === "number" && p.opacity < 0.999 ? round2(p.opacity) : undefined,
         };
       }
     }
@@ -213,6 +218,37 @@ function extractLinearGradient(
     .map((s) => `${formatCssColor(s.color, grad.opacity ?? 1)} ${round2((s.position ?? 0) * 100)}%`)
     .join(", ");
   return `linear-gradient(${angleDeg}deg, ${stops})`;
+}
+
+function extractBorderInfo(
+  node: FigNode,
+  isVector: boolean,
+): { borderColor?: string; borderWidth?: number; borderSides?: NormalizedBorderSides } {
+  if (isVector) return {};
+  const color = extractSolidColor(node.strokePaints);
+  if (!color) return {};
+
+  if (node.borderStrokeWeightsIndependent === true) {
+    const top = round2(Number(node.borderTopWeight ?? 0));
+    const right = round2(Number(node.borderRightWeight ?? 0));
+    const bottom = round2(Number(node.borderBottomWeight ?? 0));
+    const left = round2(Number(node.borderLeftWeight ?? 0));
+    if (top <= 0 && right <= 0 && bottom <= 0 && left <= 0) {
+      return {};
+    }
+    if (top === right && right === bottom && bottom === left) {
+      return { borderColor: color, borderWidth: top };
+    }
+    return {
+      borderColor: color,
+      borderSides: { top, right, bottom, left },
+    };
+  }
+
+  if (typeof node.strokeWeight === "number" && node.strokeWeight > 0) {
+    return { borderColor: color, borderWidth: round2(node.strokeWeight) };
+  }
+  return {};
 }
 
 function extractBorderRadius(node: FigNode): string | undefined {
@@ -301,12 +337,33 @@ function extractTextStyle(node: FigNode): NormalizedTextStyle | undefined {
   }
 
   const lh = node.lineHeight as { value?: number; units?: string } | undefined;
+  const derivedLines = node.derivedTextData?.derivedLines as unknown[] | undefined;
+  const chars = node.textData?.characters ?? "";
+  const isSingleLine =
+    (Array.isArray(derivedLines) && derivedLines.length === 1 && !chars.includes("\n")) ||
+    node.textAutoResize === "WIDTH_AND_HEIGHT";
+
+  if (isSingleLine) {
+    style.isSingleLine = true;
+  }
+
   if (lh && typeof lh.value === "number" && lh.value > 0) {
     if (lh.units === "PIXELS") {
       style.lineHeight = `${round2(lh.value)}px`;
+    } else if (lh.units === "RAW") {
+      style.lineHeight = `${round2(lh.value)}`;
     } else if (lh.units === "PERCENT") {
-      style.lineHeight = `${round2(lh.value / 100)}`;
+      // In Figma Kiwi, { value: 100, units: "PERCENT" } represents "Auto" line height
+      style.lineHeight = Math.abs(lh.value - 100) < 0.001 ? "normal" : `${round2(lh.value / 100)}`;
     }
+  } else {
+    // Figma Auto line height (value: 0 or omitted) maps to CSS "normal" instead of inheriting body's 1.6
+    style.lineHeight = "normal";
+  }
+
+  const leadingTrim = (node as unknown as Record<string, unknown>).leadingTrim;
+  if (typeof leadingTrim === "string" && leadingTrim !== "NONE") {
+    style.leadingTrim = leadingTrim;
   }
 
   const ls = node.letterSpacing as { value?: number; units?: string } | undefined;
@@ -336,6 +393,107 @@ function extractTextStyle(node: FigNode): NormalizedTextStyle | undefined {
   }
 
   return style;
+}
+
+function vectorNetworkToSvgPaths(
+  network: VectorNetwork,
+  scaleX: number,
+  scaleY: number,
+  fillColor?: string,
+  strokeColor?: string,
+  strokeWidth?: number,
+): NormalizedSvgPath[] {
+  const out: NormalizedSvgPath[] = [];
+  const { vertices, segments, regions } = network;
+  if (!vertices.length || !segments.length) return out;
+
+  const sx = (x: number) => round2(x * scaleX);
+  const sy = (y: number) => round2(y * scaleY);
+
+  const buildLoopPath = (loopSegIndices: number[]): string => {
+    if (loopSegIndices.length === 0) return "";
+    const parts: string[] = [];
+
+    // Determine starting vertex by checking shared vertex between first and second segment
+    let currVertex = segments[loopSegIndices[0]]?.start.vertex ?? 0;
+    if (loopSegIndices.length > 1) {
+      const s0 = segments[loopSegIndices[0]];
+      const s1 = segments[loopSegIndices[1]];
+      if (s0 && s1) {
+        if (s0.start.vertex === s1.start.vertex || s0.start.vertex === s1.end.vertex) {
+          currVertex = s0.end.vertex;
+        } else {
+          currVertex = s0.start.vertex;
+        }
+      }
+    }
+
+    const vStart = vertices[currVertex];
+    if (!vStart) return "";
+    parts.push(`M${sx(vStart.x)} ${sy(vStart.y)}`);
+
+    for (const segIdx of loopSegIndices) {
+      const seg = segments[segIdx];
+      if (!seg) continue;
+      const forward = seg.start.vertex === currVertex;
+      const fromEnd = forward ? seg.start : seg.end;
+      const toEnd = forward ? seg.end : seg.start;
+      const vFrom = vertices[fromEnd.vertex];
+      const vTo = vertices[toEnd.vertex];
+      if (!vFrom || !vTo) continue;
+
+      if (seg.isStraight) {
+        parts.push(`L${sx(vTo.x)} ${sy(vTo.y)}`);
+      } else {
+        const c1x = sx(vFrom.x + fromEnd.dx);
+        const c1y = sy(vFrom.y + fromEnd.dy);
+        const c2x = sx(vTo.x + toEnd.dx);
+        const c2y = sy(vTo.y + toEnd.dy);
+        parts.push(`C${c1x} ${c1y} ${c2x} ${c2y} ${sx(vTo.x)} ${sy(vTo.y)}`);
+      }
+      currVertex = toEnd.vertex;
+    }
+
+    parts.push("Z");
+    return parts.join("");
+  };
+
+  if (regions.length > 0 && fillColor) {
+    for (const region of regions) {
+      const d = region.loops.map(buildLoopPath).filter(Boolean).join(" ");
+      if (d) {
+        out.push({
+          d,
+          fill: fillColor,
+          fillRule: region.windingRule === "ODD" ? "evenodd" : "nonzero",
+        });
+      }
+    }
+  } else if (strokeColor) {
+    const parts: string[] = [];
+    for (const seg of segments) {
+      const vFrom = vertices[seg.start.vertex];
+      const vTo = vertices[seg.end.vertex];
+      if (!vFrom || !vTo) continue;
+      parts.push(`M${sx(vFrom.x)} ${sy(vFrom.y)}`);
+      if (seg.isStraight) {
+        parts.push(`L${sx(vTo.x)} ${sy(vTo.y)}`);
+      } else {
+        parts.push(
+          `C${sx(vFrom.x + seg.start.dx)} ${sy(vFrom.y + seg.start.dy)} ${sx(vTo.x + seg.end.dx)} ${sy(vTo.y + seg.end.dy)} ${sx(vTo.x)} ${sy(vTo.y)}`,
+        );
+      }
+    }
+    if (parts.length > 0) {
+      out.push({
+        d: parts.join(" "),
+        stroke: strokeColor,
+        strokeWidth: strokeWidth ?? 1,
+      });
+    }
+  }
+
+  return out;
 }
 
 function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] | undefined {
@@ -369,7 +527,31 @@ function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] |
       });
     }
   } catch {
-    // Fallback for primitives without blobs
+    // Fallback below
+  }
+
+  // Fallback: decode vectorNetworkBlob directly when fillGeometry/strokeGeometry is absent
+  if (result.length === 0) {
+    const vd = node.vectorData as
+      | { vectorNetworkBlob?: number; normalizedSize?: { x: number; y: number } }
+      | undefined;
+    if (vd && typeof vd.vectorNetworkBlob === "number") {
+      try {
+        const bytes = getBlobBytes(doc, vd.vectorNetworkBlob);
+        if (bytes) {
+          const network = parseVectorNetworkBlob(bytes);
+          const normW = vd.normalizedSize?.x || node.size?.x || 1;
+          const normH = vd.normalizedSize?.y || node.size?.y || 1;
+          const sx = (node.size?.x || normW) / normW;
+          const sy = (node.size?.y || normH) / normH;
+          result.push(
+            ...vectorNetworkToSvgPaths(network, sx, sy, defaultFill, defaultStroke, defaultStrokeWidth),
+          );
+        }
+      } catch {
+        // Ignore malformed vector blobs
+      }
+    }
   }
 
   // Fallback for LINE or ELLIPSE without encoded geometry blobs
@@ -422,14 +604,18 @@ function guidToString(guid: { sessionID: number; localID: number } | undefined):
 interface OverrideMap {
   textByGuid: Map<string, string>;
   visibleByGuid: Map<string, boolean>;
+  fillPaintsByGuid: Map<string, FigPaint[]>;
+  strokePaintsByGuid: Map<string, FigPaint[]>;
 }
 
 function buildOverrideMap(node: FigNode): OverrideMap {
   const textByGuid = new Map<string, string>();
   const visibleByGuid = new Map<string, boolean>();
+  const fillPaintsByGuid = new Map<string, FigPaint[]>();
+  const strokePaintsByGuid = new Map<string, FigPaint[]>();
   const overrides = node.symbolData?.symbolOverrides as Array<Record<string, unknown>> | undefined;
   if (!Array.isArray(overrides)) {
-    return { textByGuid, visibleByGuid };
+    return { textByGuid, visibleByGuid, fillPaintsByGuid, strokePaintsByGuid };
   }
   for (const ov of overrides) {
     const pathGuids = (ov.guidPath as { guids?: Array<{ sessionID: number; localID: number }> } | undefined)?.guids;
@@ -443,8 +629,14 @@ function buildOverrideMap(node: FigNode): OverrideMap {
     if (typeof ov.visible === "boolean") {
       visibleByGuid.set(targetGuid, ov.visible);
     }
+    if (Array.isArray(ov.fillPaints)) {
+      fillPaintsByGuid.set(targetGuid, ov.fillPaints as FigPaint[]);
+    }
+    if (Array.isArray(ov.strokePaints)) {
+      strokePaintsByGuid.set(targetGuid, ov.strokePaints as FigPaint[]);
+    }
   }
-  return { textByGuid, visibleByGuid };
+  return { textByGuid, visibleByGuid, fillPaintsByGuid, strokePaintsByGuid };
 }
 
 function extractRotationDeg(transform: FigNode["transform"]): number | undefined {
@@ -452,6 +644,20 @@ function extractRotationDeg(transform: FigNode["transform"]): number | undefined
   const angle = Math.atan2(transform.m10 ?? 0, transform.m00 ?? 1) * (180 / Math.PI);
   const rounded = round2(angle);
   return Math.abs(rounded) >= 0.5 ? rounded : undefined;
+}
+
+function extractLinearTransform(
+  transform: FigNode["transform"],
+): [number, number, number, number] | undefined {
+  if (!transform) return undefined;
+  const a = round2(transform.m00 ?? 1);
+  const b = round2(transform.m10 ?? 0);
+  const c = round2(transform.m01 ?? 0);
+  const d = round2(transform.m11 ?? 1);
+  if (Math.abs(a - 1) < 0.005 && Math.abs(b) < 0.005 && Math.abs(c) < 0.005 && Math.abs(d - 1) < 0.005) {
+    return undefined;
+  }
+  return [a, b, c, d];
 }
 
 function extractMaskClip(doc: FigDocument, maskNode: FigNode): NormalizedMaskClip | undefined {
@@ -562,85 +768,99 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       entry.canvases.add(canvasName);
     }
 
-    const rawWidth = round2(figNode.size?.x ?? 0);
-    const rawHeight = round2(figNode.size?.y ?? 0);
-    const rawRotation = extractRotationDeg(figNode.transform);
+    const effectiveFillPaints = overrides?.fillPaintsByGuid.get(rawId) ?? figNode.fillPaints;
+    const effectiveStrokePaints = overrides?.strokePaintsByGuid.get(rawId) ?? figNode.strokePaints;
+    const effectiveFigNode: FigNode =
+      effectiveFillPaints !== figNode.fillPaints || effectiveStrokePaints !== figNode.strokePaints
+        ? { ...figNode, fillPaints: effectiveFillPaints, strokePaints: effectiveStrokePaints }
+        : figNode;
+
+    const rawWidth = round2(effectiveFigNode.size?.x ?? 0);
+    const rawHeight = round2(effectiveFigNode.size?.y ?? 0);
+    const rawRotation = extractRotationDeg(effectiveFigNode.transform);
     const isVerticalRotatedLine =
-      figNode.type === "LINE" &&
+      effectiveFigNode.type === "LINE" &&
       rawWidth > 0 &&
       rawHeight <= 1 &&
       rawRotation !== undefined &&
       Math.abs(Math.abs(rawRotation) - 90) <= 5;
 
-    const strokeW = typeof figNode.strokeWeight === "number" && figNode.strokeWeight > 0 ? round2(figNode.strokeWeight) : 1;
+    const strokeW =
+      typeof effectiveFigNode.strokeWeight === "number" && effectiveFigNode.strokeWeight > 0
+        ? round2(effectiveFigNode.strokeWeight)
+        : 1;
     const width = isVerticalRotatedLine ? strokeW : rawWidth;
     const height = isVerticalRotatedLine ? rawWidth : rawHeight;
     const rotation = isVerticalRotatedLine ? undefined : rawRotation;
-    const imageRef = extractImageRef(figNode.fillPaints, imageFiles);
+    const transformMatrix = isVerticalRotatedLine ? undefined : extractLinearTransform(effectiveFigNode.transform);
+    const imageRef = extractImageRef(effectiveFillPaints, imageFiles);
     const svgPaths = isVerticalRotatedLine
       ? (() => {
-          const stroke = extractSolidColor(figNode.strokePaints) ?? extractSolidColor(figNode.fillPaints);
+          const stroke = extractSolidColor(effectiveStrokePaints) ?? extractSolidColor(effectiveFillPaints);
           return stroke
             ? [{ d: `M ${round2(strokeW / 2)} 0 L ${round2(strokeW / 2)} ${rawWidth}`, stroke, strokeWidth: strokeW }]
             : undefined;
         })()
       : !imageRef
-        ? extractSvgPaths(doc, figNode)
+        ? extractSvgPaths(doc, effectiveFigNode)
         : undefined;
     const isVector = Boolean(svgPaths);
 
     const backgroundColor =
-      figNode.type !== "TEXT" && !imageRef && !isVector ? extractSolidColor(figNode.fillPaints) : undefined;
+      effectiveFigNode.type !== "TEXT" && !imageRef && !isVector ? extractSolidColor(effectiveFillPaints) : undefined;
     const backgroundGradient =
-      figNode.type !== "TEXT" && !imageRef && !isVector && !backgroundColor
-        ? extractLinearGradient(figNode.fillPaints, width, height)
+      effectiveFigNode.type !== "TEXT" && !imageRef && !isVector && !backgroundColor
+        ? extractLinearGradient(effectiveFillPaints, width, height)
         : undefined;
-    const borderColor = !isVector ? extractSolidColor(figNode.strokePaints) : undefined;
-    const borderWidth =
-      borderColor && typeof figNode.strokeWeight === "number" && figNode.strokeWeight > 0
-        ? round2(figNode.strokeWeight)
-        : undefined;
+    const { borderColor, borderWidth, borderSides } = extractBorderInfo(effectiveFigNode, isVector);
 
     const overriddenText = overrides?.textByGuid.get(rawId);
-    const rawText = overriddenText ?? figNode.textData?.characters;
+    const rawText = overriddenText ?? effectiveFigNode.textData?.characters;
 
     const normalized: NormalizedNode = {
       id: effectiveId,
-      name: figNode.name || figNode.type,
-      type: figNode.type,
-      visible: figNode.visible !== false,
-      x: round2(figNode.transform?.m02 ?? 0),
-      y: round2(figNode.transform?.m12 ?? 0),
+      name: effectiveFigNode.name || effectiveFigNode.type,
+      type: effectiveFigNode.type,
+      visible: effectiveFigNode.visible !== false,
+      x: round2(effectiveFigNode.transform?.m02 ?? 0),
+      y: round2(effectiveFigNode.transform?.m12 ?? 0),
       width,
       height,
       rotation,
+      transformMatrix,
       opacity:
-        typeof figNode.opacity === "number" && figNode.opacity < 0.999
-          ? round2(figNode.opacity)
+        typeof effectiveFigNode.opacity === "number" && effectiveFigNode.opacity < 0.999
+          ? round2(effectiveFigNode.opacity)
           : undefined,
-      clipsContent: figNode.type === "FRAME" && figNode.frameMaskDisabled === false ? true : undefined,
+      clipsContent: effectiveFigNode.type === "FRAME" && effectiveFigNode.frameMaskDisabled === false ? true : undefined,
       symbolId,
-      autoLayout: extractAutoLayout(figNode),
-      flexGrow: typeof figNode.stackChildPrimaryGrow === "number" && figNode.stackChildPrimaryGrow > 0
-        ? figNode.stackChildPrimaryGrow
-        : undefined,
-      alignSelf: typeof figNode.stackChildAlignSelf === "string" ? figNode.stackChildAlignSelf : undefined,
-      layoutPositioning: typeof figNode.stackPositioning === "string" ? figNode.stackPositioning : undefined,
+      autoLayout: extractAutoLayout(effectiveFigNode),
+      flexGrow:
+        typeof effectiveFigNode.stackChildPrimaryGrow === "number" && effectiveFigNode.stackChildPrimaryGrow > 0
+          ? effectiveFigNode.stackChildPrimaryGrow
+          : undefined,
+      alignSelf: typeof effectiveFigNode.stackChildAlignSelf === "string" ? effectiveFigNode.stackChildAlignSelf : undefined,
+      layoutPositioning:
+        typeof effectiveFigNode.stackPositioning === "string" ? effectiveFigNode.stackPositioning : undefined,
       backgroundColor,
       backgroundGradient,
       borderColor,
       borderWidth,
-      borderRadius: !isVector ? extractBorderRadius(figNode) : undefined,
-      shadows: extractShadows(figNode),
+      borderSides,
+      borderRadius: !isVector ? extractBorderRadius(effectiveFigNode) : undefined,
+      shadows: extractShadows(effectiveFigNode),
       image: imageRef,
       svgPaths,
       svgViewBox: svgPaths ? { w: width, h: height } : undefined,
       text: typeof rawText === "string" ? rawText : undefined,
-      textStyle: extractTextStyle(figNode),
+      textStyle: extractTextStyle(effectiveFigNode),
       children: [],
     };
 
-    if (depth < maxDepth) {
+    // BOOLEAN_OPERATION already renders its combined vector geometry; skip its raw source child vectors
+    const skipBooleanChildren = effectiveFigNode.type === "BOOLEAN_OPERATION" && Boolean(svgPaths);
+
+    if (depth < maxDepth && !skipBooleanChildren) {
       let childFigNodes = getSortedChildren(doc, rawId);
       let nextOverrides = overrides;
       let nextPrefix = idPrefix;
@@ -670,10 +890,11 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
             normalized.borderRadius = extractBorderRadius(symbolNode);
           }
           if (!normalized.borderColor) {
-            const symStroke = extractSolidColor(symbolNode.strokePaints);
-            if (symStroke && typeof symbolNode.strokeWeight === "number" && symbolNode.strokeWeight > 0) {
-              normalized.borderColor = symStroke;
-              normalized.borderWidth = round2(symbolNode.strokeWeight);
+            const symBorder = extractBorderInfo(symbolNode, false);
+            if (symBorder.borderColor) {
+              normalized.borderColor = symBorder.borderColor;
+              normalized.borderWidth = symBorder.borderWidth;
+              normalized.borderSides = symBorder.borderSides;
             }
           }
 
