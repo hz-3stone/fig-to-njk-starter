@@ -1,8 +1,14 @@
 name: 機能要望・改善提案（Feature Request）
-description: 新機能・CSS生成の改善・a-blog cms (Twig) 連携強化・AGENT.md の改善などを提案します
+description: 新機能・CSS生成の改善・a-blog cms (Twig) 連携・AGENT.md のアイデアなどを共有します
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        アイデアの共有ありがとうございます。
+        ※ 個人メンテナンスのため、返信や実装対応にお時間をいただいたり対応できない場合があります。あらかじめご了承ください。
+
   - type: textarea
     id: problem
     attributes:
@@ -15,10 +21,10 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: 提案内容
+      label: 提案内容（任意）
       description: 期待する仕様・スキーマ変更・出力イメージがあれば記述してください。
     validations:
-      required: true
+      required: false
 
   - type: dropdown
     id: target_phase
@@ -31,7 +37,7 @@ body:
         - 開発環境・ビルド（Eleventy / dev / CI）
         - ドキュメント・その他
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: twig_impact

@@ -1,13 +1,14 @@
 name: バグ報告（Bug Report）
-description: 解析エラー・Nunjucks/CSS生成の不具合・Twig互換チェックの不具合などを報告します
+description: 解析エラー・Nunjucks/CSS生成の不具合・Twig互換チェックの不具合などを共有します
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        バグのご報告ありがとうございます。
-        **重要:** クライアント案件の `.fig` ファイルや実画像、機密テキストは添付しないでください。必要に応じて匿名化した `tmp/canvas-tree.json` の該当箇所のみ抜粋してください。
+        ご報告ありがとうございます。
+        ※ 個人メンテナンスのため、返信や修正対応にお時間をいただいたり対応できない場合があります。あらかじめご了承ください。
+        ※ クライアント案件の `.fig` ファイルや実画像、機密テキストは添付しないでください。
 
   - type: textarea
     id: summary
@@ -36,7 +37,7 @@ body:
       label: 期待される動作
       description: 本来どのような出力・動作になることを期待していましたか？
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: logs
@@ -48,11 +49,11 @@ body:
   - type: input
     id: environment
     attributes:
-      label: 実行環境
+      label: 実行環境（任意）
       description: OS / Node.js バージョン / npm バージョン
       placeholder: "例: macOS 15 / Node v24.13.0 / npm 11.6.2"
     validations:
-      required: true
+      required: false
 
   - type: checkboxes
     id: privacy_check

@@ -1,65 +1,41 @@
-# コントリビューションガイドライン（Contributing）
+# コントリビューションについて（Contributing）
 
-`fig-to-njk-starter` へのコントリビューション（Issue 報告、改善提案、Pull Request）を歓迎します。
+Issue や Pull Request の投稿は歓迎していますが、個人メンテナンスのため、確認・返信・マージにお時間をいただいたり、対応できない場合があります。
+
+テンプレートとして利用（Use this template）したり、フォークしてご自身の環境に合わせて自由にカスタマイズして使っていただくのも大歓迎です。
 
 ---
 
-## 設計原則（変更時に必ず維持してほしい方針）
-
-本リポジトリは「デザイナーに Figma 上での厳格な命名規則を強制せず、実案件の `.fig` から a-blog cms（Twig）へ移植しやすいテンプレートを安全に生成する」ことを目的としています。変更時は以下を守ってください。
+## PR を送る場合に意識してほしい方針
 
 1. **AI前処理と決定論的ビルドの分離**
-   - 曖昧な構造判定（ページ構成・共通パーツ・ループ判定など）は [AGENT.md](./AGENT.md) と `config/fig-mapping.json` に閉じ込める。
-   - `scripts/` 配下のビルド処理は、AI 呼び出しに依存せず同じ入力から常に同じ出力を生成する（決定論的である）こと。
-2. **Nunjucks / Twig 厳格互換の維持**
-   - 生成する `.njk` は Nunjucks と Twig の共通構文のみ（`{{ variable }}`, `{% extends %}`, `{% block %}`, `{% include %}`, `{% for %}`, `{% if %}` / `{% else %}` / `{% endif %}`, `{# comment #}`）に制限する。
-   - フィルタ（`|`）、マクロ、独自関数、front matter をテンプレート出力へ混入させないこと（[scripts/lib/twig-validator.ts](./scripts/lib/twig-validator.ts) で自動検証されます）。
-3. **機密データ・著作権素材の非混入**
-   - 実案件やクライアントの `.fig` ファイル、そこから抽出した画像（`src/assets/images/`）、クライアント固有のテキストを含む生成ファイルは **絶対にコミットしないでください**。
-   - 再現テストが必要な場合は、ダミーデータ（`fixtures/`）または最小限の匿名サンプルで再現してください。
+   - 構造判定（ページ構成・共通パーツ・ループ判定など）は [AGENT.md](./AGENT.md) と `config/fig-mapping.json` 側で扱う。
+   - `scripts/` 配下のビルド処理は、AI に依存せず同じ入力から同じ出力を返すように保つ。
+2. **Nunjucks / Twig 共通構文の維持**
+   - 生成する `.njk` は Nunjucks と Twig の共通構文のみ（`{{ variable }}`, `{% extends %}`, `{% block %}`, `{% include %}`, `{% for %}`, `{% if %}` / `{% else %}` / `{% endif %}`, `{# comment #}`）に留める（[scripts/lib/twig-validator.ts](./scripts/lib/twig-validator.ts) でチェックされます）。
+3. **機密データ・クライアント素材の非混入**
+   - 実案件の `.fig` ファイルや抽出画像（`src/assets/images/`）、非公開テキストはコミットしないでください。
 
 ---
 
-## 開発環境のセットアップ
+## ローカルでの確認コマンド
 
 ```bash
-git clone https://github.com/hz-3stone/fig-to-njk-starter.git
-cd fig-to-njk-starter
 npm install
-```
-
-- 推奨環境: Node.js 22 以上
-
----
-
-## 変更後のローカル検証
-
-Pull Request を作成する前に、以下のコマンドがすべてエラーなく通ることを確認してください。
-
-```bash
 npm run typecheck
 npm run build
 npm run test:fixture
 ```
 
-実 `.fig` ファイルを使ってローカルで動作確認した場合は、コミット前に抽出画像や生成物が残っていないことを確認してください：
+実 `.fig` ファイルで試した場合は、コミット前に抽出画像を消してから `git status` を確認しておくと安心です。
 
 ```bash
 find src/assets/images -type f ! -name '.gitkeep' -delete
 npm run test:fixture
-git status
 ```
-
----
-
-## Pull Request の手順
-
-1. リポジトリをフォーク（またはブランチ作成）し、作業用ブランチを切ってください（例: `feat/css-grid-support`, `fix/instance-override`）。
-2. 変更は可能な限り目的ごとに小さくまとめてください。
-3. PR テンプレートのチェックリストを確認・記入して Pull Request を提出してください。
 
 ---
 
 ## 行動規範
 
-本プロジェクトのすべての参加者は [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) に同意・遵守するものとします。
+やり取りの際は [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) のマナーを心がけてください。
