@@ -1092,11 +1092,15 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
     const isComponentSet =
       effectiveFigNode.type === "FRAME" &&
       (effectiveFigNode as unknown as { isStateGroup?: boolean }).isStateGroup === true;
+    const isGroup =
+      effectiveFigNode.type === "FRAME" &&
+      !isComponentSet &&
+      (effectiveFigNode as unknown as { resizeToFit?: boolean }).resizeToFit === true;
 
     const normalized: NormalizedNode = {
       id: effectiveId,
       name: effectiveFigNode.name || effectiveFigNode.type,
-      type: isComponentSet ? "COMPONENT_SET" : effectiveFigNode.type,
+      type: isComponentSet ? "COMPONENT_SET" : isGroup ? "GROUP" : effectiveFigNode.type,
       visible: effectiveVisible,
       x: round2(effectiveFigNode.transform?.m02 ?? 0),
       y: round2(effectiveFigNode.transform?.m12 ?? 0),
@@ -1108,7 +1112,11 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
         typeof effectiveFigNode.opacity === "number" && effectiveFigNode.opacity < 0.999
           ? round2(effectiveFigNode.opacity)
           : undefined,
-      clipsContent: effectiveFigNode.type === "FRAME" && effectiveFigNode.frameMaskDisabled === false ? true : undefined,
+      // Figma GROUPs (FRAME with resizeToFit: true) never clip content even when frameMaskDisabled is false
+      clipsContent:
+        effectiveFigNode.type === "FRAME" && !isGroup && effectiveFigNode.frameMaskDisabled === false
+          ? true
+          : undefined,
       symbolId,
       autoLayout: extractAutoLayout(effectiveFigNode),
       flexGrow:

@@ -52,6 +52,23 @@ function formatPadding(p: { top: number; right: number; bottom: number; left: nu
   return `${p.top}px ${p.right}px ${p.bottom}px ${p.left}px`;
 }
 
+function hasTightTrimmedTextChild(node: NormalizedNode): boolean {
+  if (node.height <= 0 || node.children.length === 0) return false;
+  let hasTrimText = false;
+  for (const child of node.children) {
+    if (child.image || child.maskClip) return false;
+    if (child.width > node.width + 2) return false;
+    if (
+      child.type === "TEXT" &&
+      child.textStyle?.leadingTrim === "CAP_HEIGHT" &&
+      (child.textStyle.fontSize ?? 0) > node.height * 0.9
+    ) {
+      hasTrimText = true;
+    }
+  }
+  return hasTrimText;
+}
+
 export interface NodeCssOptions {
   isPageRoot?: boolean;
   isIncludeRoot?: boolean;
@@ -300,13 +317,16 @@ export class CssCollector {
     }
 
     // 5. Visual styles
+    // Flex flow children are positioned by their bounding box in Flexbox (not m02/m12),
+    // so rotations/flips must pivot around center rather than top-left (0 0).
+    const isFlexFlowChild = !isAbsoluteInParent && (parentMode === "auto-h" || parentMode === "auto-v");
     if (node.transformMatrix) {
       const [a, b, c, d] = node.transformMatrix;
       decls.push(`transform: matrix(${a}, ${b}, ${c}, ${d}, 0, 0);`);
-      decls.push("transform-origin: 0 0;");
+      decls.push(isFlexFlowChild ? "transform-origin: center;" : "transform-origin: 0 0;");
     } else if (node.rotation) {
       decls.push(`transform: rotate(${node.rotation}deg);`);
-      decls.push("transform-origin: top left;");
+      decls.push(isFlexFlowChild ? "transform-origin: center;" : "transform-origin: top left;");
     }
 
     if (node.backgroundColor) {
@@ -329,7 +349,7 @@ export class CssCollector {
       decls.push(`border-radius: ${node.borderRadius};`);
     }
 
-    if (node.clipsContent) {
+    if (node.clipsContent && node.type !== "GROUP" && !hasTightTrimmedTextChild(node)) {
       decls.push("overflow: hidden;");
     }
 
