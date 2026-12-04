@@ -4,6 +4,8 @@ import {
   extractRenderableGradientFill,
   nodeId,
   parseFig,
+  resolveGradientGeometry,
+  resolveVectorNodePaths,
   type FigColor,
   type FigDocument,
   type FigNode,
@@ -15,8 +17,10 @@ import type {
   NormalizedAutoLayout,
   NormalizedCanvas,
   NormalizedImageRef,
+  NormalizedMaskClip,
   NormalizedNode,
   NormalizedShadow,
+  NormalizedSvgPath,
   NormalizedTextStyle,
   ParsedFigDocument,
   SymbolSummary,
@@ -152,15 +156,17 @@ function extractImageRef(
   imageFiles: Record<string, string>,
 ): NormalizedImageRef | undefined {
   if (!paints) return undefined;
-  for (const p of paints) {
+  for (let i = paints.length - 1; i >= 0; i--) {
+    const p = paints[i];
     if (p.visible === false) continue;
-    if (p.type === "IMAGE") {
+    if (p.type === "IMAGE" || p.type === "VIDEO") {
       const hex = hashToHex(p.image?.hash) ?? hashToHex(p.imageThumbnail?.hash);
       if (hex && imageFiles[hex]) {
         return {
           hash: hex,
           filename: imageFiles[hex],
           scaleMode: (p as unknown as Record<string, unknown>).imageScaleMode as string | undefined,
+          isVideoPoster: p.type === "VIDEO" ? true : undefined,
         };
       }
     }
@@ -180,19 +186,39 @@ function extractSolidColor(paints: FigPaint[] | undefined): string | undefined {
   return undefined;
 }
 
-function extractLinearGradient(paints: FigPaint[] | undefined): string | undefined {
+function extractLinearGradient(
+  paints: FigPaint[] | undefined,
+  width: number,
+  height: number,
+): string | undefined {
   if (!paints) return undefined;
   const grad = extractRenderableGradientFill(paints);
   if (!grad || grad.type !== "linear" || !grad.stops?.length) {
     return undefined;
   }
+
+  let angleDeg = 180;
+  if (width > 0 && height > 0) {
+    const geom = resolveGradientGeometry(grad, width, height);
+    if (geom && geom.type === "linear") {
+      const dx = geom.end.x - geom.start.x;
+      const dy = geom.end.y - geom.start.y;
+      if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+        angleDeg = round2(((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 360);
+      }
+    }
+  }
+
   const stops = grad.stops
     .map((s) => `${formatCssColor(s.color, grad.opacity ?? 1)} ${round2((s.position ?? 0) * 100)}%`)
     .join(", ");
-  return `linear-gradient(180deg, ${stops})`;
+  return `linear-gradient(${angleDeg}deg, ${stops})`;
 }
 
 function extractBorderRadius(node: FigNode): string | undefined {
+  if (node.type === "ELLIPSE") {
+    return "50%";
+  }
   const tl = Number(node.rectangleTopLeftCornerRadius ?? node.cornerRadius ?? 0);
   const tr = Number(node.rectangleTopRightCornerRadius ?? node.cornerRadius ?? 0);
   const br = Number(node.rectangleBottomRightCornerRadius ?? node.cornerRadius ?? 0);
@@ -227,12 +253,12 @@ function extractAutoLayout(node: FigNode): NormalizedAutoLayout | undefined {
   const mode = node.stackMode;
   if (!mode || mode === "NONE") return undefined;
 
-  const padV = Number(node.stackVerticalPadding ?? 0);
-  const padH = Number(node.stackHorizontalPadding ?? 0);
-  const top = round2(Number(node.stackPaddingTop ?? padV));
-  const right = round2(Number(node.stackPaddingRight ?? padH));
-  const bottom = round2(Number(node.stackPaddingBottom ?? padV));
-  const left = round2(Number(node.stackPaddingLeft ?? padH));
+  // In Figma's Kiwi schema, stackHorizontalPadding = left, stackVerticalPadding = top,
+  // while stackPaddingRight / stackPaddingBottom default to 0 when omitted.
+  const left = round2(Number(node.stackPaddingLeft ?? node.stackHorizontalPadding ?? 0));
+  const top = round2(Number(node.stackPaddingTop ?? node.stackVerticalPadding ?? 0));
+  const right = round2(Number(node.stackPaddingRight ?? 0));
+  const bottom = round2(Number(node.stackPaddingBottom ?? 0));
 
   return {
     mode,
@@ -305,7 +331,70 @@ function extractTextStyle(node: FigNode): NormalizedTextStyle | undefined {
   const color = extractSolidColor(node.fillPaints);
   if (color) style.color = color;
 
+  if (typeof node.textAutoResize === "string") {
+    style.autoResize = node.textAutoResize;
+  }
+
   return style;
+}
+
+function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] | undefined {
+  if (!VECTOR_PRIMITIVE_TYPES.has(node.type)) return undefined;
+
+  const result: NormalizedSvgPath[] = [];
+  const defaultFill = extractSolidColor(node.fillPaints);
+  const defaultStroke = extractSolidColor(node.strokePaints);
+  const defaultStrokeWidth =
+    typeof node.strokeWeight === "number" && node.strokeWeight > 0 ? round2(node.strokeWeight) : 1;
+
+  try {
+    const resolved = resolveVectorNodePaths(doc, node);
+    for (const f of resolved.fill) {
+      if (!f.svgPath) continue;
+      const paintColor = extractSolidColor(f.paints) ?? defaultFill;
+      if (!paintColor) continue;
+      result.push({
+        d: f.svgPath,
+        fill: paintColor,
+        fillRule: f.windingRule === "ODD" ? "evenodd" : "nonzero",
+      });
+    }
+    for (const s of resolved.stroke) {
+      if (!s.svgPath) continue;
+      const strokeColor = extractSolidColor(s.paints) ?? defaultStroke ?? defaultFill;
+      if (!strokeColor) continue;
+      result.push({
+        d: s.svgPath,
+        fill: strokeColor,
+      });
+    }
+  } catch {
+    // Fallback for primitives without blobs
+  }
+
+  // Fallback for LINE or ELLIPSE without encoded geometry blobs
+  if (result.length === 0) {
+    const w = round2(node.size?.x ?? 0);
+    const h = round2(node.size?.y ?? 0);
+    if (node.type === "LINE" && defaultStroke && w > 0) {
+      result.push({
+        d: `M 0 0 L ${w} 0`,
+        stroke: defaultStroke,
+        strokeWidth: defaultStrokeWidth,
+      });
+    } else if (node.type === "ELLIPSE" && w > 0 && h > 0 && (defaultFill || defaultStroke)) {
+      const rx = round2(w / 2);
+      const ry = round2(h / 2);
+      result.push({
+        d: `M ${rx} 0 A ${rx} ${ry} 0 1 0 ${rx} ${h} A ${rx} ${ry} 0 1 0 ${rx} 0 Z`,
+        fill: defaultFill,
+        stroke: defaultStroke,
+        strokeWidth: defaultStroke ? defaultStrokeWidth : undefined,
+      });
+    }
+  }
+
+  return result.length > 0 ? result : undefined;
 }
 
 function getSortedChildren(doc: FigDocument, parentId: string): FigNode[] {
@@ -358,6 +447,73 @@ function buildOverrideMap(node: FigNode): OverrideMap {
   return { textByGuid, visibleByGuid };
 }
 
+function extractRotationDeg(transform: FigNode["transform"]): number | undefined {
+  if (!transform) return undefined;
+  const angle = Math.atan2(transform.m10 ?? 0, transform.m00 ?? 1) * (180 / Math.PI);
+  const rounded = round2(angle);
+  return Math.abs(rounded) >= 0.5 ? rounded : undefined;
+}
+
+function extractMaskClip(doc: FigDocument, maskNode: FigNode): NormalizedMaskClip | undefined {
+  const paths: string[] = [];
+  try {
+    const resolved = resolveVectorNodePaths(doc, maskNode);
+    for (const f of resolved.fill) {
+      if (f.svgPath) paths.push(f.svgPath);
+    }
+  } catch {
+    // Fallback to primitive bounds
+  }
+  const w = round2(maskNode.size?.x ?? 0);
+  const h = round2(maskNode.size?.y ?? 0);
+  if (paths.length === 0 && w > 0 && h > 0) {
+    if (maskNode.type === "ELLIPSE") {
+      const rx = round2(w / 2);
+      const ry = round2(h / 2);
+      paths.push(`M ${rx} 0 A ${rx} ${ry} 0 1 0 ${rx} ${h} A ${rx} ${ry} 0 1 0 ${rx} 0 Z`);
+    } else {
+      paths.push(`M 0 0 H ${w} V ${h} H 0 Z`);
+    }
+  }
+  if (paths.length === 0) return undefined;
+
+  const t = maskNode.transform;
+  const matrix: [number, number, number, number, number, number] = [
+    round2(t?.m00 ?? 1),
+    round2(t?.m10 ?? 0),
+    round2(t?.m01 ?? 0),
+    round2(t?.m11 ?? 1),
+    round2(t?.m02 ?? 0),
+    round2(t?.m12 ?? 0),
+  ];
+  return { paths, matrix };
+}
+
+function scaleNodeSubtree(node: NormalizedNode, sx: number, sy: number): void {
+  if (Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) return;
+  if (node.maskClip) {
+    const [a, b, c, d, e, f] = node.maskClip.matrix;
+    node.maskClip.matrix = [round2(a * sx), round2(b * sy), round2(c * sx), round2(d * sy), round2(e * sx), round2(f * sy)];
+  }
+  for (const child of node.children) {
+    child.x = round2(child.x * sx);
+    child.y = round2(child.y * sy);
+    child.width = round2(child.width * sx);
+    child.height = round2(child.height * sy);
+    if (child.autoLayout) {
+      child.autoLayout.gap = round2(child.autoLayout.gap * ((sx + sy) / 2));
+      child.autoLayout.padding.top = round2(child.autoLayout.padding.top * sy);
+      child.autoLayout.padding.bottom = round2(child.autoLayout.padding.bottom * sy);
+      child.autoLayout.padding.left = round2(child.autoLayout.padding.left * sx);
+      child.autoLayout.padding.right = round2(child.autoLayout.padding.right * sx);
+    }
+    if (child.textStyle?.fontSize) {
+      child.textStyle.fontSize = round2(child.textStyle.fontSize * Math.min(sx, sy));
+    }
+    scaleNodeSubtree(child, sx, sy);
+  }
+}
+
 export interface ParseFigOptions {
   imagesOutputDir?: string;
   extractImages?: boolean;
@@ -406,16 +562,44 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       entry.canvases.add(canvasName);
     }
 
+    const rawWidth = round2(figNode.size?.x ?? 0);
+    const rawHeight = round2(figNode.size?.y ?? 0);
+    const rawRotation = extractRotationDeg(figNode.transform);
+    const isVerticalRotatedLine =
+      figNode.type === "LINE" &&
+      rawWidth > 0 &&
+      rawHeight <= 1 &&
+      rawRotation !== undefined &&
+      Math.abs(Math.abs(rawRotation) - 90) <= 5;
+
+    const strokeW = typeof figNode.strokeWeight === "number" && figNode.strokeWeight > 0 ? round2(figNode.strokeWeight) : 1;
+    const width = isVerticalRotatedLine ? strokeW : rawWidth;
+    const height = isVerticalRotatedLine ? rawWidth : rawHeight;
+    const rotation = isVerticalRotatedLine ? undefined : rawRotation;
     const imageRef = extractImageRef(figNode.fillPaints, imageFiles);
-    const backgroundColor = figNode.type !== "TEXT" && !imageRef ? extractSolidColor(figNode.fillPaints) : undefined;
-    const backgroundGradient =
-      figNode.type !== "TEXT" && !imageRef && !backgroundColor
-        ? extractLinearGradient(figNode.fillPaints)
+    const svgPaths = isVerticalRotatedLine
+      ? (() => {
+          const stroke = extractSolidColor(figNode.strokePaints) ?? extractSolidColor(figNode.fillPaints);
+          return stroke
+            ? [{ d: `M ${round2(strokeW / 2)} 0 L ${round2(strokeW / 2)} ${rawWidth}`, stroke, strokeWidth: strokeW }]
+            : undefined;
+        })()
+      : !imageRef
+        ? extractSvgPaths(doc, figNode)
         : undefined;
-    const borderColor = extractSolidColor(figNode.strokePaints);
-    const borderWidth = borderColor && typeof figNode.strokeWeight === "number" && figNode.strokeWeight > 0
-      ? round2(figNode.strokeWeight)
-      : undefined;
+    const isVector = Boolean(svgPaths);
+
+    const backgroundColor =
+      figNode.type !== "TEXT" && !imageRef && !isVector ? extractSolidColor(figNode.fillPaints) : undefined;
+    const backgroundGradient =
+      figNode.type !== "TEXT" && !imageRef && !isVector && !backgroundColor
+        ? extractLinearGradient(figNode.fillPaints, width, height)
+        : undefined;
+    const borderColor = !isVector ? extractSolidColor(figNode.strokePaints) : undefined;
+    const borderWidth =
+      borderColor && typeof figNode.strokeWeight === "number" && figNode.strokeWeight > 0
+        ? round2(figNode.strokeWeight)
+        : undefined;
 
     const overriddenText = overrides?.textByGuid.get(rawId);
     const rawText = overriddenText ?? figNode.textData?.characters;
@@ -427,8 +611,9 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       visible: figNode.visible !== false,
       x: round2(figNode.transform?.m02 ?? 0),
       y: round2(figNode.transform?.m12 ?? 0),
-      width: round2(figNode.size?.x ?? 0),
-      height: round2(figNode.size?.y ?? 0),
+      width,
+      height,
+      rotation,
       opacity:
         typeof figNode.opacity === "number" && figNode.opacity < 0.999
           ? round2(figNode.opacity)
@@ -436,13 +621,20 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       clipsContent: figNode.type === "FRAME" && figNode.frameMaskDisabled === false ? true : undefined,
       symbolId,
       autoLayout: extractAutoLayout(figNode),
+      flexGrow: typeof figNode.stackChildPrimaryGrow === "number" && figNode.stackChildPrimaryGrow > 0
+        ? figNode.stackChildPrimaryGrow
+        : undefined,
+      alignSelf: typeof figNode.stackChildAlignSelf === "string" ? figNode.stackChildAlignSelf : undefined,
+      layoutPositioning: typeof figNode.stackPositioning === "string" ? figNode.stackPositioning : undefined,
       backgroundColor,
       backgroundGradient,
       borderColor,
       borderWidth,
-      borderRadius: extractBorderRadius(figNode),
+      borderRadius: !isVector ? extractBorderRadius(figNode) : undefined,
       shadows: extractShadows(figNode),
       image: imageRef,
+      svgPaths,
+      svgViewBox: svgPaths ? { w: width, h: height } : undefined,
       text: typeof rawText === "string" ? rawText : undefined,
       textStyle: extractTextStyle(figNode),
       children: [],
@@ -453,6 +645,7 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       let nextOverrides = overrides;
       let nextPrefix = idPrefix;
       let nextVisited = visitedSymbols;
+      let scaleRatio: { x: number; y: number } | null = null;
 
       // Resolve INSTANCE children from referenced SYMBOL when inline children are absent
       if (childFigNodes.length === 0 && symbolId && !visitedSymbols.has(symbolId)) {
@@ -463,20 +656,55 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
           nextPrefix = effectiveId;
           nextVisited = new Set(visitedSymbols);
           nextVisited.add(symbolId);
-          // Inherit autoLayout from symbol if instance does not declare one
+
           if (!normalized.autoLayout) {
             normalized.autoLayout = extractAutoLayout(symbolNode);
           }
-          if (!normalized.backgroundColor && !normalized.image) {
+          if (!normalized.backgroundColor && !normalized.backgroundGradient && !normalized.image) {
             normalized.backgroundColor = extractSolidColor(symbolNode.fillPaints);
+            if (!normalized.backgroundColor) {
+              normalized.backgroundGradient = extractLinearGradient(symbolNode.fillPaints, width, height);
+            }
           }
           if (!normalized.borderRadius) {
             normalized.borderRadius = extractBorderRadius(symbolNode);
+          }
+          if (!normalized.borderColor) {
+            const symStroke = extractSolidColor(symbolNode.strokePaints);
+            if (symStroke && typeof symbolNode.strokeWeight === "number" && symbolNode.strokeWeight > 0) {
+              normalized.borderColor = symStroke;
+              normalized.borderWidth = round2(symbolNode.strokeWeight);
+            }
+          }
+
+          const symW = symbolNode.size?.x ?? 0;
+          const symH = symbolNode.size?.y ?? 0;
+          const uniform = typeof figNode.symbolData?.uniformScaleFactor === "number"
+            ? figNode.symbolData.uniformScaleFactor
+            : null;
+          if (uniform && Math.abs(uniform - 1) > 0.005) {
+            scaleRatio = { x: uniform, y: uniform };
+          } else if (symW > 0 && symH > 0 && width > 0 && height > 0) {
+            const rx = width / symW;
+            const ry = height / symH;
+            if (Math.abs(rx - 1) > 0.02 || Math.abs(ry - 1) > 0.02) {
+              // Only scale children proportionally for non-auto-layout symbol instances (e.g. logos/icons)
+              if (!normalized.autoLayout) {
+                scaleRatio = { x: rx, y: ry };
+              }
+            }
           }
         }
       }
 
       for (const child of childFigNodes) {
+        if (child.mask === true && !normalized.maskClip) {
+          const clip = extractMaskClip(doc, child);
+          if (clip) {
+            normalized.maskClip = clip;
+            continue;
+          }
+        }
         const childNorm = normalizeNode(
           child,
           canvasName,
@@ -488,6 +716,19 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
         if (childNorm) {
           normalized.children.push(childNorm);
         }
+      }
+
+      // Auto-layout children render in visual axis order (y for VERTICAL, x for HORIZONTAL)
+      if (normalized.autoLayout && normalized.children.length > 1) {
+        if (normalized.autoLayout.mode === "VERTICAL") {
+          normalized.children.sort((a, b) => a.y - b.y || a.x - b.x);
+        } else if (normalized.autoLayout.mode === "HORIZONTAL") {
+          normalized.children.sort((a, b) => a.x - b.x || a.y - b.y);
+        }
+      }
+
+      if (scaleRatio) {
+        scaleNodeSubtree(normalized, scaleRatio.x, scaleRatio.y);
       }
     }
 

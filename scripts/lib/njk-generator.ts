@@ -1,10 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CssCollector, RESET_CSS } from "./css-generator.js";
+import { CssCollector, RESET_CSS, type ParentLayoutMode } from "./css-generator.js";
 import { validateTwigCompatibleNjk } from "./twig-validator.js";
 import type {
   FigMappingConfig,
-  IncludeMapping,
   LoopMapping,
   NormalizedNode,
   PageMapping,
@@ -12,15 +11,7 @@ import type {
   SemanticTag,
 } from "./types.js";
 
-const SKIP_LEAF_TYPES = new Set([
-  "VECTOR",
-  "LINE",
-  "STAR",
-  "REGULAR_POLYGON",
-  "ELLIPSE",
-  "BOOLEAN_OPERATION",
-  "SLICE",
-]);
+const SKIP_EMPTY_LEAF_TYPES = new Set(["SLICE"]);
 
 function escapeHtml(text: string): string {
   return text
@@ -73,27 +64,21 @@ function inferSemanticTag(node: NormalizedNode, config: FigMappingConfig): Seman
   return "div";
 }
 
-function sortChildrenForFlow(node: NormalizedNode): NormalizedNode[] {
+function getLayoutModeForChildren(node: NormalizedNode): ParentLayoutMode {
   if (node.autoLayout) {
-    return node.children;
+    return node.autoLayout.mode === "HORIZONTAL" ? "auto-h" : "auto-v";
   }
-  // For non-auto-layout frames, approximate reading order (top-to-bottom, left-to-right)
-  return [...node.children].sort((a, b) => {
-    if (Math.abs(a.y - b.y) > 8) return a.y - b.y;
-    if (Math.abs(a.x - b.x) > 8) return a.x - b.x;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
+  return "freeform";
 }
 
 function isRenderableNode(node: NormalizedNode): boolean {
   if (!node.visible) return false;
+  if (SKIP_EMPTY_LEAF_TYPES.has(node.type)) return false;
   if (node.type === "TEXT") {
     return Boolean(node.text && node.text.trim().length > 0);
   }
   if (node.image) return true;
-  if (SKIP_LEAF_TYPES.has(node.type) && node.children.length === 0) {
-    return false;
-  }
+  if (node.svgPaths && node.svgPaths.length > 0) return true;
   if (node.children.length === 0 && !node.backgroundColor && !node.backgroundGradient && !node.borderColor) {
     return false;
   }
@@ -157,47 +142,122 @@ interface RenderContext {
   replaceBySymbolId: Map<string, string>;
   loopsByNodeId: Map<string, LoopMapping>;
   figData: Record<string, Array<Record<string, string>>>;
+  usedFonts: Set<string>;
   activeLoopBindings?: Map<string, { expr: string; type: "text" | "image" | "href" }>;
   insideIncludeId?: string;
 }
 
-function renderNode(node: NormalizedNode, ctx: RenderContext, indent: string, isRoot = false): string {
+const SYSTEM_FONT_FAMILIES = new Set([
+  "arial",
+  "helvetica",
+  "helvetica neue",
+  "times new roman",
+  "georgia",
+  "verdana",
+  "system-ui",
+  "sans-serif",
+  "serif",
+  "monospace",
+  "hiragino sans",
+  "hiragino kaku gothic pron",
+  "yu gothic",
+  "meiryo",
+]);
+
+function buildGoogleFontsUrl(fonts: Set<string>): string | null {
+  const families = [...fonts]
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0 && !SYSTEM_FONT_FAMILIES.has(f.toLowerCase()))
+    .sort((a, b) => a.localeCompare(b, "en"));
+
+  if (families.length === 0) return null;
+  const params = families
+    .map((f) => `family=${encodeURIComponent(f).replace(/%20/g, "+")}:wght@300;400;500;600;700`)
+    .join("&");
+  return `https://fonts.googleapis.com/css2?${params}&display=swap`;
+}
+
+function renderSvgNode(node: NormalizedNode, className: string, indent: string): string {
+  const paths = node.svgPaths ?? [];
+  const vbW = Math.max(node.svgViewBox?.w ?? node.width, 1);
+  const maxStroke = paths.reduce((m, p) => Math.max(m, p.strokeWidth ?? 0), 0);
+  const vbH = Math.max(node.svgViewBox?.h ?? node.height, maxStroke || 1);
+
+  const pathLines = paths.map((p) => {
+    const attrs: string[] = [`d="${escapeAttr(p.d)}"`];
+    if (p.fill) attrs.push(`fill="${escapeAttr(p.fill)}"`);
+    if (p.fillRule && p.fillRule !== "nonzero") attrs.push(`fill-rule="${p.fillRule}"`);
+    if (p.stroke) attrs.push(`stroke="${escapeAttr(p.stroke)}"`);
+    if (p.strokeWidth) attrs.push(`stroke-width="${p.strokeWidth}"`);
+    return `${indent}  <path ${attrs.join(" ")} />`;
+  });
+
+  return [
+    `${indent}<svg class="fig-svg ${className}" viewBox="0 0 ${vbW} ${vbH}" fill="none" aria-hidden="true" data-fig-id="${escapeAttr(node.id)}">`,
+    ...pathLines,
+    `${indent}</svg>`,
+  ].join("\n");
+}
+
+function renderNode(
+  node: NormalizedNode,
+  ctx: RenderContext,
+  indent: string,
+  parentMode: ParentLayoutMode,
+  isRoot = false,
+): string {
   if (ctx.ignoreIds.has(node.id)) {
     return "";
   }
 
   // Replace with {% include "..." %} if mapped by nodeId or symbolId
   if (!isRoot) {
-    const byNode = ctx.replaceByNodeId.get(node.id);
-    if (byNode) {
-      return `${indent}{% include "${sanitizeIncludePath(byNode)}" %}`;
-    }
-    if (node.symbolId) {
-      const bySymbol = ctx.replaceBySymbolId.get(node.symbolId);
-      if (bySymbol && ctx.insideIncludeId !== bySymbol) {
-        return `${indent}{% include "${sanitizeIncludePath(bySymbol)}" %}`;
+    const mappedInclude =
+      ctx.replaceByNodeId.get(node.id) ??
+      (node.symbolId ? ctx.replaceBySymbolId.get(node.symbolId) : undefined);
+
+    if (mappedInclude && ctx.insideIncludeId !== mappedInclude) {
+      const cleanInc = sanitizeIncludePath(mappedInclude);
+      if (parentMode === "freeform" || node.layoutPositioning === "ABSOLUTE") {
+        const slotClass = ctx.css.addSlotRule(node, parentMode);
+        return [
+          `${indent}<div class="${slotClass}" data-fig-slot="${escapeAttr(node.id)}">`,
+          `${indent}  {% include "${cleanInc}" %}`,
+          `${indent}</div>`,
+        ].join("\n");
       }
+      return `${indent}{% include "${cleanInc}" %}`;
     }
   }
 
   // Loop container handling
   const loopCfg = ctx.loopsByNodeId.get(node.id);
   if (loopCfg) {
-    return renderLoopNode(node, loopCfg, ctx, indent);
+    return renderLoopNode(node, loopCfg, ctx, indent, parentMode);
   }
 
   if (!isRenderableNode(node) && !isRoot) {
     return "";
   }
 
+  const hasAbsoluteChildren =
+    Boolean(node.autoLayout) && node.children.some((c) => c.layoutPositioning === "ABSOLUTE");
+
   const className = ctx.css.addNodeRule(node, {
     isPageRoot: isRoot && !ctx.insideIncludeId,
     isIncludeRoot: isRoot && Boolean(ctx.insideIncludeId),
+    parentMode,
+    hasAbsoluteChildren,
   });
 
   const loopBinding = ctx.activeLoopBindings?.get(node.id);
 
-  // Image leaf node
+  // Vector / SVG leaf node
+  if (node.svgPaths && node.svgPaths.length > 0 && node.children.length === 0) {
+    return renderSvgNode(node, className, indent);
+  }
+
+  // Image (or Video poster) leaf node
   if (node.image && node.children.length === 0) {
     const imgClass = node.image.scaleMode === "FIT" ? "fig-img fig-img--contain" : "fig-img";
     const srcExpr =
@@ -214,6 +274,9 @@ function renderNode(node: NormalizedNode, ctx: RenderContext, indent: string, is
 
   // Text node
   if (node.type === "TEXT") {
+    if (node.textStyle?.fontFamily) {
+      ctx.usedFonts.add(node.textStyle.fontFamily);
+    }
     const tag = inferSemanticTag(node, ctx.config);
     const variableExpr = ctx.config.variables?.[node.id];
     let innerHtml: string;
@@ -246,7 +309,23 @@ function renderNode(node: NormalizedNode, ctx: RenderContext, indent: string, is
 
   const renderedChildren: string[] = [];
 
-  // If container also carries an image paint alongside children, render it first
+  if (node.maskClip && node.maskClip.paths.length > 0) {
+    const clipId = `fig-clip-${node.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+    const mat = node.maskClip.matrix.join(" ");
+    const clipPaths = node.maskClip.paths
+      .map((d) => `${indent}      <path d="${escapeAttr(d)}" transform="matrix(${mat})" />`)
+      .join("\n");
+    renderedChildren.push(
+      [
+        `${indent}  <svg class="fig-clip-def" width="0" height="0" aria-hidden="true">`,
+        `${indent}    <defs><clipPath id="${clipId}">`,
+        clipPaths,
+        `${indent}    </clipPath></defs>`,
+        `${indent}  </svg>`,
+      ].join("\n"),
+    );
+  }
+
   if (node.image) {
     const imgClass = node.image.scaleMode === "FIT" ? "fig-img fig-img--contain" : "fig-img";
     const srcExpr =
@@ -258,9 +337,10 @@ function renderNode(node: NormalizedNode, ctx: RenderContext, indent: string, is
     );
   }
 
-  const orderedChildren = sortChildrenForFlow(node);
-  for (const child of orderedChildren) {
-    const rendered = renderNode(child, ctx, `${indent}  `, false);
+  // Preserve Figma's natural layer order (parentIndex.position) for accurate stacking & layout
+  const childParentMode = getLayoutModeForChildren(node);
+  for (const child of node.children) {
+    const rendered = renderNode(child, ctx, `${indent}  `, childParentMode, false);
     if (rendered) {
       renderedChildren.push(rendered);
     }
@@ -285,14 +365,15 @@ function renderLoopNode(
   loopCfg: LoopMapping,
   ctx: RenderContext,
   indent: string,
+  parentMode: ParentLayoutMode,
 ): string {
   const collectionKey = sanitizeIdentifier(loopCfg.collection, "items");
   const itemVar = sanitizeIdentifier(loopCfg.itemVar ?? "item", "item");
-  const containerClass = ctx.css.addNodeRule(container);
+  const containerClass = ctx.css.addNodeRule(container, { parentMode });
   const containerTag = loopCfg.tag ?? "ul";
   const itemTag = loopCfg.itemTag ?? "li";
 
-  const items = sortChildrenForFlow(container).filter((c) => !ctx.ignoreIds.has(c.id));
+  const items = container.children.filter((c) => !ctx.ignoreIds.has(c.id));
   if (items.length === 0) {
     return `${indent}<${containerTag} class="${containerClass}" data-fig-id="${escapeAttr(container.id)}"></${containerTag}>`;
   }
@@ -306,7 +387,6 @@ function renderLoopNode(
     relPath: buildRelativePathIndex(templateNode, spec.nodeId),
   }));
 
-  // Extract data records for every repeated child node into src/_data/figData.json
   const extractedRecords: Array<Record<string, string>> = items.map((itemNode, idx) => {
     const rec: Record<string, string> = {};
     if (fieldSpecs.length > 0) {
@@ -346,12 +426,14 @@ function renderLoopNode(
     activeLoopBindings: loopBindings,
   };
 
-  const itemClass = ctx.css.addNodeRule(templateNode);
+  const containerChildMode = getLayoutModeForChildren(container);
+  const itemClass = ctx.css.addNodeRule(templateNode, { parentMode: containerChildMode });
+  const itemChildMode = getLayoutModeForChildren(templateNode);
   const renderedTemplateChildren: string[] = [];
 
   if (fieldSpecs.length > 0) {
-    for (const child of sortChildrenForFlow(templateNode)) {
-      const html = renderNode(child, loopCtx, `${indent}      `, false);
+    for (const child of templateNode.children) {
+      const html = renderNode(child, loopCtx, `${indent}      `, itemChildMode, false);
       if (html) renderedTemplateChildren.push(html);
     }
   } else {
@@ -377,12 +459,24 @@ function renderLoopNode(
   ].join("\n");
 }
 
-function buildBaseLayout(config: FigMappingConfig, pages: PageMapping[]): string {
+function buildBaseLayout(
+  config: FigMappingConfig,
+  pages: PageMapping[],
+  googleFontsUrl: string | null,
+): string {
   const lang = config.site.lang ?? "ja";
   const navItems = pages.map((p) => {
     const href = p.slug === "index" ? "/" : `/${p.slug}/`;
     return `      <a href="${href}">${escapeHtml(p.title)}</a>`;
   });
+
+  const fontLinks = googleFontsUrl
+    ? [
+        `  <link rel="preconnect" href="https://fonts.googleapis.com">`,
+        `  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`,
+        `  <link rel="stylesheet" href="${escapeAttr(googleFontsUrl)}">`,
+      ]
+    : [];
 
   return [
     `{# Base layout (Nunjucks / Twig common syntax only) #}`,
@@ -392,6 +486,7 @@ function buildBaseLayout(config: FigMappingConfig, pages: PageMapping[]): string
     `  <meta charset="UTF-8">`,
     `  <meta name="viewport" content="width=device-width, initial-scale=1.0">`,
     `  <title>{% block title %}{{ site.title }}{% endblock %}</title>`,
+    ...fontLinks,
     `  <link rel="stylesheet" href="/assets/css/reset.css">`,
     `  <link rel="stylesheet" href="/assets/css/generated.css">`,
     `  {% block head %}{% endblock %}`,
@@ -427,7 +522,6 @@ export function generateSiteFromParsedFig(
   const dataDir = path.join(srcDir, "_data");
   const cssDir = path.join(srcDir, "assets", "css");
 
-  // Clean generated templates/css/data while preserving src/assets/images/
   rmSync(includesDir, { recursive: true, force: true });
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(cssDir, { recursive: true, force: true });
@@ -438,6 +532,7 @@ export function generateSiteFromParsedFig(
 
   const css = new CssCollector();
   const figData: Record<string, Array<Record<string, string>>> = {};
+  const usedFonts = new Set<string>();
   const generatedNjkFiles: Array<{ relPath: string; content: string }> = [];
 
   const replaceBySymbolId = new Map<string, string>();
@@ -450,15 +545,9 @@ export function generateSiteFromParsedFig(
     }
   }
 
-  // 1. Base layout
   const baseLayoutName = sanitizeIncludePath(config.site.baseLayout || "base.njk");
-  const baseLayoutContent = buildBaseLayout(config, config.pages);
-  generatedNjkFiles.push({
-    relPath: path.join("_includes", baseLayoutName),
-    content: baseLayoutContent,
-  });
 
-  // 2. Shared includes (src/_includes/*.njk)
+  // 1. Shared includes (src/_includes/*.njk)
   const includesGenerated: string[] = [path.join("src", "_includes", baseLayoutName)];
   for (const inc of config.includes) {
     const node = doc.nodeIndex[inc.nodeId];
@@ -475,10 +564,11 @@ export function generateSiteFromParsedFig(
       replaceBySymbolId,
       loopsByNodeId: new Map(),
       figData,
+      usedFonts,
       insideIncludeId: cleanFile,
     };
 
-    const innerBody = renderNode(node, incCtx, "  ", true);
+    const innerBody = renderNode(node, incCtx, "  ", "root", true);
     const wrapperTag = inc.tag ?? "div";
     const roleAttr = inc.role ? ` role="${escapeAttr(inc.role)}"` : "";
     const content = [
@@ -496,7 +586,7 @@ export function generateSiteFromParsedFig(
     includesGenerated.push(path.join("src", "_includes", cleanFile));
   }
 
-  // 3. Pages (src/*.njk)
+  // 2. Pages (src/*.njk)
   const pagesGenerated: string[] = [];
   for (const page of config.pages) {
     const node = doc.nodeIndex[page.nodeId];
@@ -523,9 +613,10 @@ export function generateSiteFromParsedFig(
       replaceBySymbolId,
       loopsByNodeId,
       figData,
+      usedFonts,
     };
 
-    const bodyHtml = renderNode(node, pageCtx, "  ", true);
+    const bodyHtml = renderNode(node, pageCtx, "  ", "root", true);
     const layoutName = sanitizeIncludePath(page.layout || baseLayoutName);
     const outRel = (page.outputFile || `${page.slug}.njk`).replace(/^\/+/, "");
 
@@ -547,6 +638,13 @@ export function generateSiteFromParsedFig(
     });
     pagesGenerated.push(path.join("src", outRel));
   }
+
+  // 3. Base layout (built after collecting used fonts across includes and pages)
+  const baseLayoutContent = buildBaseLayout(config, config.pages, buildGoogleFontsUrl(usedFonts));
+  generatedNjkFiles.unshift({
+    relPath: path.join("_includes", baseLayoutName),
+    content: baseLayoutContent,
+  });
 
   // Validate all generated Nunjucks templates for strict Twig compatibility before writing
   const allErrors = generatedNjkFiles.flatMap((f) => validateTwigCompatibleNjk(f.relPath, f.content));

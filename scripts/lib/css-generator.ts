@@ -1,7 +1,13 @@
 import type { NormalizedNode } from "./types.js";
 
+export type ParentLayoutMode = "root" | "auto-h" | "auto-v" | "freeform";
+
 export function toSafeClassId(nodeId: string): string {
   return `fig-n-${nodeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+}
+
+function isHugSizing(sizing?: string): boolean {
+  return Boolean(sizing && sizing.startsWith("RESIZE_TO_FIT"));
 }
 
 function mapPrimaryAlign(align?: string): string | undefined {
@@ -46,33 +52,89 @@ function formatPadding(p: { top: number; right: number; bottom: number; left: nu
   return `${p.top}px ${p.right}px ${p.bottom}px ${p.left}px`;
 }
 
+export interface NodeCssOptions {
+  isPageRoot?: boolean;
+  isIncludeRoot?: boolean;
+  parentMode?: ParentLayoutMode;
+  hasAbsoluteChildren?: boolean;
+}
+
 export class CssCollector {
   private readonly rules = new Map<string, string[]>();
 
-  public addNodeRule(node: NormalizedNode, options?: { isPageRoot?: boolean; isIncludeRoot?: boolean }): string {
+  public addSlotRule(node: NormalizedNode, parentMode: ParentLayoutMode): string {
+    const className = `fig-slot-${node.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+    if (this.rules.has(className)) return className;
+
+    const decls: string[] = [];
+    if (parentMode === "freeform" || node.layoutPositioning === "ABSOLUTE") {
+      decls.push("position: absolute;");
+      decls.push(`left: ${node.x}px;`);
+      decls.push(`top: ${node.y}px;`);
+      if (node.width > 0) decls.push(`width: ${node.width}px;`);
+      if (node.height > 0) decls.push(`height: ${node.height}px;`);
+    }
+    if (decls.length > 0) {
+      this.rules.set(className, decls);
+    }
+    return className;
+  }
+
+  public addNodeRule(node: NormalizedNode, options: NodeCssOptions = {}): string {
     const className = toSafeClassId(node.id);
     if (this.rules.has(className)) {
       return className;
     }
 
+    const parentMode = options.parentMode ?? "root";
     const decls: string[] = [];
+    const isAbsoluteInParent =
+      !options.isPageRoot &&
+      !options.isIncludeRoot &&
+      (parentMode === "freeform" || node.layoutPositioning === "ABSOLUTE");
 
-    if (options?.isPageRoot) {
+    // 1. Positioning inside parent
+    if (options.isPageRoot) {
       if (node.width > 0) {
-        decls.push(`max-width: ${node.width}px;`);
+        decls.push(`width: ${node.width}px;`);
+        decls.push("max-width: 100%;");
+      } else {
+        decls.push("width: 100%;");
       }
-      decls.push("width: 100%;");
       decls.push("margin-inline: auto;");
-    } else if (options?.isIncludeRoot) {
+      decls.push("overflow-x: clip;");
+      if (!node.autoLayout) {
+        decls.push("position: relative;");
+        if (node.height > 0) {
+          decls.push(`min-height: ${node.height}px;`);
+        }
+      }
+    } else if (options.isIncludeRoot) {
       decls.push("width: 100%;");
       if (node.width > 0) {
         decls.push(`max-width: ${node.width}px;`);
         decls.push("margin-inline: auto;");
       }
+      if (!node.autoLayout) {
+        decls.push("position: relative;");
+        if (node.height > 0) {
+          decls.push(`height: ${node.height}px;`);
+        }
+      } else if (node.height > 0 && !isHugSizing(node.autoLayout.mode === "VERTICAL" ? node.autoLayout.primarySizing : node.autoLayout.counterSizing)) {
+        decls.push(`height: ${node.height}px;`);
+      }
+    } else if (isAbsoluteInParent) {
+      decls.push("position: absolute;");
+      decls.push(`left: ${node.x}px;`);
+      decls.push(`top: ${node.y}px;`);
     }
 
+    // 2. Own layout container behavior
     if (node.autoLayout) {
       const al = node.autoLayout;
+      if (options.hasAbsoluteChildren) {
+        decls.push("position: relative;");
+      }
       if (al.mode === "GRID") {
         decls.push("display: grid;");
       } else {
@@ -85,11 +147,27 @@ export class CssCollector {
       if (al.gap > 0) {
         decls.push(`gap: ${al.gap}px;`);
       }
-      const pad = formatPadding(al.padding);
+      const effPad = { ...al.padding };
+      // When a single child fills the container edge-to-edge in Figma, container padding does not offset it
+      if (node.children.length === 1) {
+        const only = node.children[0];
+        if (al.mode === "HORIZONTAL" && only.x <= 1 && only.width >= node.width - 1 && node.width > 0) {
+          effPad.left = 0;
+          effPad.right = 0;
+        }
+        if (al.mode === "VERTICAL" && only.y <= 1 && only.height >= node.height - 1 && node.height > 0) {
+          effPad.top = 0;
+          effPad.bottom = 0;
+        }
+      }
+      const pad = formatPadding(effPad);
       if (pad) {
         decls.push(`padding: ${pad};`);
       }
-      const jc = mapPrimaryAlign(al.primaryAlign);
+      const jc =
+        al.primaryAlign === "SPACE_EVENLY" && node.children.length === 1
+          ? "center"
+          : mapPrimaryAlign(al.primaryAlign);
       if (jc) {
         decls.push(`justify-content: ${jc};`);
       }
@@ -97,20 +175,88 @@ export class CssCollector {
       if (ai) {
         decls.push(`align-items: ${ai};`);
       }
-    } else if (node.children.length > 0 && node.type !== "TEXT") {
-      decls.push("display: flex;");
-      decls.push("flex-direction: column;");
+    } else if (!options.isPageRoot && !options.isIncludeRoot && node.children.length > 0 && node.type !== "TEXT") {
+      // Non-auto-layout container establishes a coordinate context for absolute children
+      if (!isAbsoluteInParent) {
+        decls.push("position: relative;");
+      }
     }
 
-    if (!options?.isPageRoot && !options?.isIncludeRoot && node.type !== "TEXT") {
-      if (node.image && node.width > 0 && node.height > 0) {
-        decls.push(`max-width: ${node.width}px;`);
-        decls.push("width: 100%;");
-        decls.push(`aspect-ratio: ${Math.round(node.width)} / ${Math.round(node.height)};`);
-      } else if (node.width > 0 && node.autoLayout?.primarySizing === "FIXED") {
-        decls.push(`max-width: ${node.width}px;`);
-        decls.push("width: 100%;");
+    // 3. Flex item sizing inside auto-layout parent
+    if (!options.isPageRoot && !options.isIncludeRoot && !isAbsoluteInParent) {
+      if (node.flexGrow && node.flexGrow > 0) {
+        decls.push(`flex: ${node.flexGrow} 1 0%;`);
+        decls.push("min-width: 0;");
       }
+      if (node.alignSelf === "STRETCH") {
+        decls.push("align-self: stretch;");
+      }
+    }
+
+    // 4. Width & Height sizing
+    if (!options.isPageRoot && !options.isIncludeRoot) {
+      if (node.type === "TEXT") {
+        const autoResize = node.textStyle?.autoResize;
+        if (autoResize === "WIDTH_AND_HEIGHT") {
+          decls.push("white-space: nowrap;");
+          decls.push("flex-shrink: 0;");
+        } else if (isAbsoluteInParent) {
+          if (node.width > 0) decls.push(`width: ${node.width}px;`);
+        } else if (!node.flexGrow && node.width > 0) {
+          decls.push(`width: ${node.width}px;`);
+          decls.push("max-width: 100%;");
+          decls.push("flex-shrink: 0;");
+        }
+      } else if (node.svgPaths) {
+        const svgW = Math.max(node.width, 1);
+        const svgH = Math.max(node.height, node.borderWidth ?? 1);
+        decls.push(`width: ${svgW}px;`);
+        decls.push(`height: ${svgH}px;`);
+        decls.push("flex-shrink: 0;");
+        decls.push("overflow: visible;");
+      } else if (node.autoLayout) {
+        const isH = node.autoLayout.mode === "HORIZONTAL";
+        const hugW = isH ? isHugSizing(node.autoLayout.primarySizing) : isHugSizing(node.autoLayout.counterSizing);
+        const hugH = isH ? isHugSizing(node.autoLayout.counterSizing) : isHugSizing(node.autoLayout.primarySizing);
+
+        if (isAbsoluteInParent) {
+          if (node.width > 0 && !hugW) decls.push(`width: ${node.width}px;`);
+          if (node.height > 0 && !hugH) decls.push(`height: ${node.height}px;`);
+        } else {
+          if (!hugW && !node.flexGrow && node.alignSelf !== "STRETCH" && node.width > 0) {
+            if (node.width >= 900) {
+              decls.push("width: 100%;");
+              decls.push(`max-width: ${node.width}px;`);
+            } else {
+              decls.push(`width: ${node.width}px;`);
+              decls.push("flex-shrink: 0;");
+            }
+          }
+          if (!hugH && node.height > 0) {
+            decls.push(`height: ${node.height}px;`);
+          }
+        }
+      } else {
+        // Freeform frame, rectangle, image, or group
+        if (node.width > 0) {
+          if (!isAbsoluteInParent && node.width >= 900) {
+            decls.push("width: 100%;");
+            decls.push(`max-width: ${node.width}px;`);
+          } else {
+            decls.push(`width: ${node.width}px;`);
+            if (!isAbsoluteInParent) decls.push("flex-shrink: 0;");
+          }
+        }
+        if (node.height > 0) {
+          decls.push(`height: ${node.height}px;`);
+        }
+      }
+    }
+
+    // 5. Visual styles
+    if (node.rotation) {
+      decls.push(`transform: rotate(${node.rotation}deg);`);
+      decls.push("transform-origin: top left;");
     }
 
     if (node.backgroundColor) {
@@ -129,6 +275,11 @@ export class CssCollector {
 
     if (node.clipsContent) {
       decls.push("overflow: hidden;");
+    }
+
+    if (node.maskClip) {
+      const clipId = `fig-clip-${node.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+      decls.push(`clip-path: url(#${clipId});`);
     }
 
     if (typeof node.opacity === "number") {
@@ -225,6 +376,17 @@ img {
 
 .fig-img--contain {
   object-fit: contain;
+}
+
+.fig-svg {
+  display: block;
+}
+
+.fig-clip-def {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
 }
 
 ul,
