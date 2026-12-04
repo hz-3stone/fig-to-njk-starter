@@ -299,6 +299,7 @@ function extractAutoLayout(node: FigNode): NormalizedAutoLayout | undefined {
   return {
     mode,
     gap: round2(Number(node.stackSpacing ?? 0)),
+    counterGap: typeof node.stackCounterSpacing === "number" ? round2(node.stackCounterSpacing) : undefined,
     wrap: node.stackWrap === "WRAP",
     padding: { top, right, bottom, left },
     primaryAlign: node.stackPrimaryAlignItems as string | undefined,
@@ -323,25 +324,67 @@ function inferFontWeight(style: string | undefined): number | undefined {
   return undefined;
 }
 
-function extractTextStyle(node: FigNode): NormalizedTextStyle | undefined {
+function resolveDominantTextStyleOverride(node: FigNode): Record<string, unknown> | undefined {
+  const td = node.textData as
+    | {
+        characterStyleIDs?: number[];
+        styleOverrideTable?: Array<Record<string, unknown>>;
+      }
+    | undefined;
+  if (!td || !Array.isArray(td.characterStyleIDs) || !Array.isArray(td.styleOverrideTable)) {
+    return undefined;
+  }
+  const ids = td.characterStyleIDs;
+  if (ids.length === 0 || td.styleOverrideTable.length === 0) return undefined;
+
+  const counts = new Map<number, number>();
+  for (const sid of ids) {
+    counts.set(sid, (counts.get(sid) ?? 0) + 1);
+  }
+  let topId = 0;
+  let topCount = 0;
+  for (const [sid, count] of counts) {
+    if (count > topCount) {
+      topId = sid;
+      topCount = count;
+    }
+  }
+  if (topId === 0 || topCount * 2 <= ids.length) return undefined;
+  return td.styleOverrideTable.find((entry) => entry.styleID === topId);
+}
+
+function extractTextStyle(node: FigNode, overriddenText?: string): NormalizedTextStyle | undefined {
   if (node.type !== "TEXT") return undefined;
   const style: NormalizedTextStyle = {};
+  const dominantOverride = resolveDominantTextStyleOverride(node);
 
-  if (node.fontName?.family) style.fontFamily = node.fontName.family;
-  if (node.fontName?.style) {
-    style.fontStyle = node.fontName.style;
-    style.fontWeight = inferFontWeight(node.fontName.style);
+  const effFontName =
+    (dominantOverride?.fontName as { family?: string; style?: string } | undefined) ?? node.fontName;
+  if (effFontName?.family) style.fontFamily = effFontName.family;
+  if (effFontName?.style) {
+    style.fontStyle = effFontName.style;
+    style.fontWeight = inferFontWeight(effFontName.style);
   }
-  if (typeof node.fontSize === "number" && node.fontSize > 0) {
-    style.fontSize = round2(node.fontSize);
+  const effFontSize =
+    typeof dominantOverride?.fontSize === "number" && dominantOverride.fontSize > 0
+      ? dominantOverride.fontSize
+      : node.fontSize;
+  if (typeof effFontSize === "number" && effFontSize > 0) {
+    style.fontSize = round2(effFontSize);
   }
 
   const lh = node.lineHeight as { value?: number; units?: string } | undefined;
-  const derivedLines = node.derivedTextData?.derivedLines as unknown[] | undefined;
-  const chars = node.textData?.characters ?? "";
+  const baselines = node.derivedTextData?.baselines as unknown[] | undefined;
+  const originalChars = node.textData?.characters ?? "";
+  const effectiveChars = overriddenText ?? originalChars;
+  const textChangedByOverride = overriddenText !== undefined && overriddenText !== originalChars;
+  // In Figma Kiwi, derivedTextData.baselines reflects visual wrapped lines (whereas derivedLines counts paragraphs).
   const isSingleLine =
-    (Array.isArray(derivedLines) && derivedLines.length === 1 && !chars.includes("\n")) ||
-    node.textAutoResize === "WIDTH_AND_HEIGHT";
+    node.textAutoResize === "WIDTH_AND_HEIGHT" ||
+    (!textChangedByOverride &&
+      Array.isArray(baselines) &&
+      baselines.length === 1 &&
+      !/[\n\u2028\u2029]/.test(effectiveChars));
 
   if (isSingleLine) {
     style.isSingleLine = true;
@@ -392,7 +435,30 @@ function extractTextStyle(node: FigNode): NormalizedTextStyle | undefined {
     style.autoResize = node.textAutoResize;
   }
 
+  const lines = (node.textData as { lines?: Array<{ lineType?: string }> } | undefined)?.lines;
+  if (Array.isArray(lines) && lines.length > 0) {
+    const firstType = lines[0]?.lineType;
+    if (
+      (firstType === "UNORDERED_LIST" || firstType === "ORDERED_LIST") &&
+      lines.every((l) => l.lineType === firstType)
+    ) {
+      style.listType = firstType;
+    }
+  }
+
   return style;
+}
+
+function mapSvgStrokeCap(cap: unknown): string | undefined {
+  if (cap === "ROUND") return "round";
+  if (cap === "SQUARE") return "square";
+  return undefined;
+}
+
+function mapSvgStrokeJoin(join: unknown): string | undefined {
+  if (join === "ROUND") return "round";
+  if (join === "BEVEL") return "bevel";
+  return undefined;
 }
 
 function vectorNetworkToSvgPaths(
@@ -402,6 +468,7 @@ function vectorNetworkToSvgPaths(
   fillColor?: string,
   strokeColor?: string,
   strokeWidth?: number,
+  strokeOpts?: { cap?: string; join?: string; nonScaling?: boolean },
 ): NormalizedSvgPath[] {
   const out: NormalizedSvgPath[] = [];
   const { vertices, segments, regions } = network;
@@ -489,6 +556,9 @@ function vectorNetworkToSvgPaths(
         d: parts.join(" "),
         stroke: strokeColor,
         strokeWidth: strokeWidth ?? 1,
+        strokeLinecap: strokeOpts?.cap,
+        strokeLinejoin: strokeOpts?.join,
+        vectorEffect: strokeOpts?.nonScaling ? "non-scaling-stroke" : undefined,
       });
     }
   }
@@ -496,7 +566,11 @@ function vectorNetworkToSvgPaths(
   return out;
 }
 
-function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] | undefined {
+function extractSvgPaths(
+  doc: FigDocument,
+  node: FigNode,
+  preferCenterlineStroke = false,
+): NormalizedSvgPath[] | undefined {
   if (!VECTOR_PRIMITIVE_TYPES.has(node.type)) return undefined;
 
   const result: NormalizedSvgPath[] = [];
@@ -504,6 +578,9 @@ function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] |
   const defaultStroke = extractSolidColor(node.strokePaints);
   const defaultStrokeWidth =
     typeof node.strokeWeight === "number" && node.strokeWeight > 0 ? round2(node.strokeWeight) : 1;
+  const rawRec = node as unknown as Record<string, unknown>;
+  const strokeCap = mapSvgStrokeCap(rawRec.strokeCap);
+  const strokeJoin = mapSvgStrokeJoin(rawRec.strokeJoin);
 
   try {
     const resolved = resolveVectorNodePaths(doc, node);
@@ -517,21 +594,23 @@ function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] |
         fillRule: f.windingRule === "ODD" ? "evenodd" : "nonzero",
       });
     }
-    for (const s of resolved.stroke) {
-      if (!s.svgPath) continue;
-      const strokeColor = extractSolidColor(s.paints) ?? defaultStroke ?? defaultFill;
-      if (!strokeColor) continue;
-      result.push({
-        d: s.svgPath,
-        fill: strokeColor,
-      });
+    if (!preferCenterlineStroke) {
+      for (const s of resolved.stroke) {
+        if (!s.svgPath) continue;
+        const strokeColor = extractSolidColor(s.paints) ?? defaultStroke ?? defaultFill;
+        if (!strokeColor) continue;
+        result.push({
+          d: s.svgPath,
+          fill: strokeColor,
+        });
+      }
     }
   } catch {
     // Fallback below
   }
 
-  // Fallback: decode vectorNetworkBlob directly when fillGeometry/strokeGeometry is absent
-  if (result.length === 0) {
+  // Decode vectorNetworkBlob when fillGeometry/strokeGeometry is absent or strokeWeight was overridden
+  if (result.length === 0 || (preferCenterlineStroke && defaultStroke)) {
     const vd = node.vectorData as
       | { vectorNetworkBlob?: number; normalizedSize?: { x: number; y: number } }
       | undefined;
@@ -545,7 +624,15 @@ function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] |
           const sx = (node.size?.x || normW) / normW;
           const sy = (node.size?.y || normH) / normH;
           result.push(
-            ...vectorNetworkToSvgPaths(network, sx, sy, defaultFill, defaultStroke, defaultStrokeWidth),
+            ...vectorNetworkToSvgPaths(
+              network,
+              sx,
+              sy,
+              result.length === 0 ? defaultFill : undefined,
+              defaultStroke,
+              defaultStrokeWidth,
+              { cap: strokeCap, join: strokeJoin, nonScaling: preferCenterlineStroke },
+            ),
           );
         }
       } catch {
@@ -579,11 +666,16 @@ function extractSvgPaths(doc: FigDocument, node: FigNode): NormalizedSvgPath[] |
   return result.length > 0 ? result : undefined;
 }
 
-function getSortedChildren(doc: FigDocument, parentId: string): FigNode[] {
+function getSortedChildren(doc: FigDocument, parentId: string, includeHidden = false): FigNode[] {
   const raw = doc.childrenMap.get(parentId);
   if (!raw || raw.length === 0) return [];
   return [...raw]
-    .filter((child) => child.phase !== "REMOVED" && child.visible !== false && !NON_UI_TYPES.has(child.type))
+    .filter(
+      (child) =>
+        child.phase !== "REMOVED" &&
+        (includeHidden || child.visible !== false) &&
+        !NON_UI_TYPES.has(child.type),
+    )
     .sort((a, b) => {
       const pa = a.parentIndex?.position ?? "";
       const pb = b.parentIndex?.position ?? "";
@@ -601,42 +693,174 @@ function guidToString(guid: { sessionID: number; localID: number } | undefined):
   return `${guid.sessionID}:${guid.localID}`;
 }
 
-interface OverrideMap {
-  textByGuid: Map<string, string>;
-  visibleByGuid: Map<string, boolean>;
-  fillPaintsByGuid: Map<string, FigPaint[]>;
-  strokePaintsByGuid: Map<string, FigPaint[]>;
+interface ScopedOverride {
+  path: string[];
+  text?: string;
+  visible?: boolean;
+  fillPaints?: FigPaint[];
+  strokePaints?: FigPaint[];
+  overriddenSymbolId?: string;
+  fontName?: { family?: string; style?: string };
+  fontSize?: number;
+  lineHeight?: { value?: number; units?: string };
+  letterSpacing?: { value?: number; units?: string };
+  textAlignHorizontal?: string;
+  leadingTrim?: string;
+  styleIdForText?: unknown;
+  strokeWeight?: number;
+  strokeCap?: string;
+  strokeJoin?: string;
 }
 
-function buildOverrideMap(node: FigNode): OverrideMap {
-  const textByGuid = new Map<string, string>();
-  const visibleByGuid = new Map<string, boolean>();
-  const fillPaintsByGuid = new Map<string, FigPaint[]>();
-  const strokePaintsByGuid = new Map<string, FigPaint[]>();
-  const overrides = node.symbolData?.symbolOverrides as Array<Record<string, unknown>> | undefined;
-  if (!Array.isArray(overrides)) {
-    return { textByGuid, visibleByGuid, fillPaintsByGuid, strokePaintsByGuid };
-  }
-  for (const ov of overrides) {
-    const pathGuids = (ov.guidPath as { guids?: Array<{ sessionID: number; localID: number }> } | undefined)?.guids;
-    const targetGuid = pathGuids && pathGuids.length > 0 ? guidToString(pathGuids[pathGuids.length - 1]) : undefined;
-    if (!targetGuid) continue;
+interface DirectNodeOverride {
+  text?: string;
+  visible?: boolean;
+  fillPaints?: FigPaint[];
+  strokePaints?: FigPaint[];
+  overriddenSymbolId?: string;
+  fontName?: { family?: string; style?: string };
+  fontSize?: number;
+  lineHeight?: { value?: number; units?: string };
+  letterSpacing?: { value?: number; units?: string };
+  textAlignHorizontal?: string;
+  leadingTrim?: string;
+  styleIdForText?: unknown;
+  strokeWeight?: number;
+  strokeCap?: string;
+  strokeJoin?: string;
+}
 
+function extractOverrideEntries(node: FigNode): ScopedOverride[] {
+  const rawOverrides = node.symbolData?.symbolOverrides as Array<Record<string, unknown>> | undefined;
+  if (!Array.isArray(rawOverrides) || rawOverrides.length === 0) return [];
+
+  const entries: ScopedOverride[] = [];
+  for (const ov of rawOverrides) {
+    const pathGuids = (ov.guidPath as { guids?: Array<{ sessionID: number; localID: number }> } | undefined)?.guids;
+    if (!Array.isArray(pathGuids) || pathGuids.length === 0) continue;
+    const pathIds = pathGuids.map(guidToString).filter((s): s is string => Boolean(s));
+    if (pathIds.length === 0) continue;
+
+    const entry: ScopedOverride = { path: pathIds };
     const textData = ov.textData as { characters?: string } | undefined;
     if (textData && typeof textData.characters === "string") {
-      textByGuid.set(targetGuid, textData.characters);
+      entry.text = textData.characters;
     }
     if (typeof ov.visible === "boolean") {
-      visibleByGuid.set(targetGuid, ov.visible);
+      entry.visible = ov.visible;
     }
     if (Array.isArray(ov.fillPaints)) {
-      fillPaintsByGuid.set(targetGuid, ov.fillPaints as FigPaint[]);
+      entry.fillPaints = ov.fillPaints as FigPaint[];
     }
     if (Array.isArray(ov.strokePaints)) {
-      strokePaintsByGuid.set(targetGuid, ov.strokePaints as FigPaint[]);
+      entry.strokePaints = ov.strokePaints as FigPaint[];
+    }
+    const swappedSym = guidToString(ov.overriddenSymbolID as { sessionID: number; localID: number } | undefined);
+    if (swappedSym) {
+      entry.overriddenSymbolId = swappedSym;
+    }
+    if (ov.fontName && typeof ov.fontName === "object") {
+      entry.fontName = ov.fontName as { family?: string; style?: string };
+    }
+    if (typeof ov.fontSize === "number" && ov.fontSize > 0) {
+      entry.fontSize = ov.fontSize;
+    }
+    if (ov.lineHeight && typeof ov.lineHeight === "object") {
+      entry.lineHeight = ov.lineHeight as { value?: number; units?: string };
+    }
+    if (ov.letterSpacing && typeof ov.letterSpacing === "object") {
+      entry.letterSpacing = ov.letterSpacing as { value?: number; units?: string };
+    }
+    if (typeof ov.textAlignHorizontal === "string") {
+      entry.textAlignHorizontal = ov.textAlignHorizontal;
+    }
+    if (typeof ov.leadingTrim === "string") {
+      entry.leadingTrim = ov.leadingTrim;
+    }
+    if (ov.styleIdForText) {
+      entry.styleIdForText = ov.styleIdForText;
+    }
+    if (typeof ov.strokeWeight === "number" && ov.strokeWeight > 0) {
+      entry.strokeWeight = ov.strokeWeight;
+    }
+    if (typeof ov.strokeCap === "string") {
+      entry.strokeCap = ov.strokeCap;
+    }
+    if (typeof ov.strokeJoin === "string") {
+      entry.strokeJoin = ov.strokeJoin;
+    }
+
+    if (Object.keys(entry).length > 1) {
+      entries.push(entry);
     }
   }
-  return { textByGuid, visibleByGuid, fillPaintsByGuid, strokePaintsByGuid };
+  return entries;
+}
+
+function resolveDirectOverride(
+  overrides: ScopedOverride[] | undefined,
+  rawId: string,
+  overrideKey?: string,
+): DirectNodeOverride | undefined {
+  if (!overrides || overrides.length === 0) return undefined;
+  let merged: DirectNodeOverride | undefined;
+  for (const ov of overrides) {
+    if (ov.path.length === 1 && (ov.path[0] === rawId || (overrideKey && ov.path[0] === overrideKey))) {
+      if (!merged) merged = {};
+      if (ov.text !== undefined) merged.text = ov.text;
+      if (ov.visible !== undefined) merged.visible = ov.visible;
+      if (ov.fillPaints !== undefined) merged.fillPaints = ov.fillPaints;
+      if (ov.strokePaints !== undefined) merged.strokePaints = ov.strokePaints;
+      if (ov.overriddenSymbolId !== undefined) merged.overriddenSymbolId = ov.overriddenSymbolId;
+      if (ov.fontName !== undefined) merged.fontName = ov.fontName;
+      if (ov.fontSize !== undefined) merged.fontSize = ov.fontSize;
+      if (ov.lineHeight !== undefined) merged.lineHeight = ov.lineHeight;
+      if (ov.letterSpacing !== undefined) merged.letterSpacing = ov.letterSpacing;
+      if (ov.textAlignHorizontal !== undefined) merged.textAlignHorizontal = ov.textAlignHorizontal;
+      if (ov.leadingTrim !== undefined) merged.leadingTrim = ov.leadingTrim;
+      if (ov.styleIdForText !== undefined) merged.styleIdForText = ov.styleIdForText;
+      if (ov.strokeWeight !== undefined) merged.strokeWeight = ov.strokeWeight;
+      if (ov.strokeCap !== undefined) merged.strokeCap = ov.strokeCap;
+      if (ov.strokeJoin !== undefined) merged.strokeJoin = ov.strokeJoin;
+    }
+  }
+  return merged;
+}
+
+function scopeOverridesForNestedInstance(
+  parentOverrides: ScopedOverride[] | undefined,
+  instanceRawId: string,
+  instanceOverrideKey: string | undefined,
+  ownEntries: ScopedOverride[],
+): ScopedOverride[] {
+  const result: ScopedOverride[] = [...ownEntries];
+  if (parentOverrides && parentOverrides.length > 0) {
+    for (const ov of parentOverrides) {
+      if (
+        ov.path.length >= 2 &&
+        (ov.path[0] === instanceRawId || (instanceOverrideKey && ov.path[0] === instanceOverrideKey))
+      ) {
+        result.push({ ...ov, path: ov.path.slice(1) });
+      }
+    }
+  }
+  return result;
+}
+
+function resolveStylePaints(
+  doc: FigDocument,
+  styleRef: unknown,
+  fallback: FigPaint[] | undefined,
+): FigPaint[] | undefined {
+  const guid = (styleRef as { guid?: { sessionID: number; localID: number } } | undefined)?.guid;
+  const styleId = guidToString(guid);
+  if (styleId) {
+    const styleNode = doc.nodeMap.get(styleId);
+    if (styleNode && Array.isArray(styleNode.fillPaints) && styleNode.fillPaints.length > 0) {
+      return styleNode.fillPaints;
+    }
+  }
+  return fallback;
 }
 
 function extractRotationDeg(transform: FigNode["transform"]): number | undefined {
@@ -695,7 +919,7 @@ function extractMaskClip(doc: FigDocument, maskNode: FigNode): NormalizedMaskCli
   return { paths, matrix };
 }
 
-function scaleNodeSubtree(node: NormalizedNode, sx: number, sy: number): void {
+function scaleNodeSubtree(node: NormalizedNode, sx: number, sy: number, uniformScale?: number | null): void {
   if (Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) return;
   if (node.maskClip) {
     const [a, b, c, d, e, f] = node.maskClip.matrix;
@@ -706,6 +930,13 @@ function scaleNodeSubtree(node: NormalizedNode, sx: number, sy: number): void {
     child.y = round2(child.y * sy);
     child.width = round2(child.width * sx);
     child.height = round2(child.height * sy);
+    if (child.svgPaths && uniformScale && Math.abs(uniformScale - 1) > 0.005) {
+      for (const p of child.svgPaths) {
+        if (p.vectorEffect === "non-scaling-stroke" && p.strokeWidth) {
+          p.strokeWidth = round2(p.strokeWidth * uniformScale);
+        }
+      }
+    }
     if (child.autoLayout) {
       child.autoLayout.gap = round2(child.autoLayout.gap * ((sx + sy) / 2));
       child.autoLayout.padding.top = round2(child.autoLayout.padding.top * sy);
@@ -716,7 +947,7 @@ function scaleNodeSubtree(node: NormalizedNode, sx: number, sy: number): void {
     if (child.textStyle?.fontSize) {
       child.textStyle.fontSize = round2(child.textStyle.fontSize * Math.min(sx, sy));
     }
-    scaleNodeSubtree(child, sx, sy);
+    scaleNodeSubtree(child, sx, sy, uniformScale);
   }
 }
 
@@ -745,17 +976,23 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
     canvasName: string,
     depth: number,
     visitedSymbols: Set<string>,
-    overrides?: OverrideMap,
+    overrides?: ScopedOverride[],
     idPrefix?: string,
   ): NormalizedNode | null {
     const rawId = nodeId(figNode);
     if (!rawId) return null;
-    if (overrides?.visibleByGuid.get(rawId) === false) return null;
+    const overrideKey = guidToString(
+      (figNode as unknown as { overrideKey?: { sessionID: number; localID: number } }).overrideKey,
+    );
+    const directOverride = resolveDirectOverride(overrides, rawId, overrideKey);
+    const effectiveVisible =
+      directOverride?.visible !== undefined ? directOverride.visible : figNode.visible !== false;
+    if (!effectiveVisible) return null;
 
     const effectiveId = idPrefix ? `${idPrefix}/${rawId}` : rawId;
     const symbolId =
       figNode.type === "INSTANCE"
-        ? guidToString(figNode.symbolData?.symbolID)
+        ? directOverride?.overriddenSymbolId ?? guidToString(figNode.symbolData?.symbolID)
         : undefined;
 
     if (symbolId) {
@@ -768,12 +1005,48 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       entry.canvases.add(canvasName);
     }
 
-    const effectiveFillPaints = overrides?.fillPaintsByGuid.get(rawId) ?? figNode.fillPaints;
-    const effectiveStrokePaints = overrides?.strokePaintsByGuid.get(rawId) ?? figNode.strokePaints;
-    const effectiveFigNode: FigNode =
-      effectiveFillPaints !== figNode.fillPaints || effectiveStrokePaints !== figNode.strokePaints
-        ? { ...figNode, fillPaints: effectiveFillPaints, strokePaints: effectiveStrokePaints }
-        : figNode;
+    const rawRecord = figNode as unknown as Record<string, unknown>;
+    const effectiveFillPaints =
+      directOverride?.fillPaints ?? resolveStylePaints(doc, rawRecord.styleIdForFill, figNode.fillPaints);
+    const effectiveStrokePaints =
+      directOverride?.strokePaints ?? resolveStylePaints(doc, rawRecord.styleIdForStrokeFill, figNode.strokePaints);
+
+    const textStyleRef = directOverride?.styleIdForText ?? rawRecord.styleIdForText;
+    const textStyleGuid = guidToString(
+      (textStyleRef as { guid?: { sessionID: number; localID: number } } | undefined)?.guid,
+    );
+    const textStyleNode = textStyleGuid ? doc.nodeMap.get(textStyleGuid) : undefined;
+
+    const hasNodeOverrides =
+      effectiveFillPaints !== figNode.fillPaints ||
+      effectiveStrokePaints !== figNode.strokePaints ||
+      directOverride?.fontName !== undefined ||
+      directOverride?.fontSize !== undefined ||
+      directOverride?.lineHeight !== undefined ||
+      directOverride?.letterSpacing !== undefined ||
+      directOverride?.textAlignHorizontal !== undefined ||
+      directOverride?.leadingTrim !== undefined ||
+      directOverride?.strokeWeight !== undefined ||
+      directOverride?.strokeCap !== undefined ||
+      directOverride?.strokeJoin !== undefined ||
+      Boolean(textStyleNode?.fontName);
+
+    const effectiveFigNode: FigNode = hasNodeOverrides
+      ? ({
+          ...figNode,
+          fillPaints: effectiveFillPaints,
+          strokePaints: effectiveStrokePaints,
+          fontName: directOverride?.fontName ?? textStyleNode?.fontName ?? figNode.fontName,
+          fontSize: directOverride?.fontSize ?? textStyleNode?.fontSize ?? figNode.fontSize,
+          lineHeight: directOverride?.lineHeight ?? textStyleNode?.lineHeight ?? figNode.lineHeight,
+          letterSpacing: directOverride?.letterSpacing ?? textStyleNode?.letterSpacing ?? figNode.letterSpacing,
+          textAlignHorizontal: directOverride?.textAlignHorizontal ?? figNode.textAlignHorizontal,
+          leadingTrim: directOverride?.leadingTrim ?? rawRecord.leadingTrim,
+          strokeWeight: directOverride?.strokeWeight ?? figNode.strokeWeight,
+          strokeCap: directOverride?.strokeCap ?? rawRecord.strokeCap,
+          strokeJoin: directOverride?.strokeJoin ?? rawRecord.strokeJoin,
+        } as FigNode)
+      : figNode;
 
     const rawWidth = round2(effectiveFigNode.size?.x ?? 0);
     const rawHeight = round2(effectiveFigNode.size?.y ?? 0);
@@ -802,7 +1075,7 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
             : undefined;
         })()
       : !imageRef
-        ? extractSvgPaths(doc, effectiveFigNode)
+        ? extractSvgPaths(doc, effectiveFigNode, directOverride?.strokeWeight !== undefined)
         : undefined;
     const isVector = Boolean(svgPaths);
 
@@ -814,14 +1087,17 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
         : undefined;
     const { borderColor, borderWidth, borderSides } = extractBorderInfo(effectiveFigNode, isVector);
 
-    const overriddenText = overrides?.textByGuid.get(rawId);
+    const overriddenText = directOverride?.text;
     const rawText = overriddenText ?? effectiveFigNode.textData?.characters;
+    const isComponentSet =
+      effectiveFigNode.type === "FRAME" &&
+      (effectiveFigNode as unknown as { isStateGroup?: boolean }).isStateGroup === true;
 
     const normalized: NormalizedNode = {
       id: effectiveId,
       name: effectiveFigNode.name || effectiveFigNode.type,
-      type: effectiveFigNode.type,
-      visible: effectiveFigNode.visible !== false,
+      type: isComponentSet ? "COMPONENT_SET" : effectiveFigNode.type,
+      visible: effectiveVisible,
       x: round2(effectiveFigNode.transform?.m02 ?? 0),
       y: round2(effectiveFigNode.transform?.m12 ?? 0),
       width,
@@ -853,7 +1129,7 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       svgPaths,
       svgViewBox: svgPaths ? { w: width, h: height } : undefined,
       text: typeof rawText === "string" ? rawText : undefined,
-      textStyle: extractTextStyle(effectiveFigNode),
+      textStyle: extractTextStyle(effectiveFigNode, overriddenText),
       children: [],
     };
 
@@ -861,18 +1137,23 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
     const skipBooleanChildren = effectiveFigNode.type === "BOOLEAN_OPERATION" && Boolean(svgPaths);
 
     if (depth < maxDepth && !skipBooleanChildren) {
-      let childFigNodes = getSortedChildren(doc, rawId);
+      let childFigNodes = getSortedChildren(doc, rawId, Boolean(overrides && overrides.length > 0));
       let nextOverrides = overrides;
       let nextPrefix = idPrefix;
       let nextVisited = visitedSymbols;
-      let scaleRatio: { x: number; y: number } | null = null;
+      let scaleRatio: { x: number; y: number; uniformScale?: number | null } | null = null;
 
       // Resolve INSTANCE children from referenced SYMBOL when inline children are absent
       if (childFigNodes.length === 0 && symbolId && !visitedSymbols.has(symbolId)) {
         const symbolNode = doc.nodeMap.get(symbolId);
         if (symbolNode && symbolNode.phase !== "REMOVED") {
-          childFigNodes = getSortedChildren(doc, symbolId);
-          nextOverrides = buildOverrideMap(figNode);
+          nextOverrides = scopeOverridesForNestedInstance(
+            overrides,
+            rawId,
+            overrideKey,
+            extractOverrideEntries(figNode),
+          );
+          childFigNodes = getSortedChildren(doc, symbolId, nextOverrides.length > 0);
           nextPrefix = effectiveId;
           nextVisited = new Set(visitedSymbols);
           nextVisited.add(symbolId);
@@ -903,17 +1184,14 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
           const uniform = typeof figNode.symbolData?.uniformScaleFactor === "number"
             ? figNode.symbolData.uniformScaleFactor
             : null;
-          if (uniform && Math.abs(uniform - 1) > 0.005) {
-            scaleRatio = { x: uniform, y: uniform };
-          } else if (symW > 0 && symH > 0 && width > 0 && height > 0) {
+          if (!normalized.autoLayout && symW > 0 && symH > 0 && width > 0 && height > 0) {
             const rx = width / symW;
             const ry = height / symH;
             if (Math.abs(rx - 1) > 0.02 || Math.abs(ry - 1) > 0.02) {
-              // Only scale children proportionally for non-auto-layout symbol instances (e.g. logos/icons)
-              if (!normalized.autoLayout) {
-                scaleRatio = { x: rx, y: ry };
-              }
+              scaleRatio = { x: rx, y: ry, uniformScale: uniform };
             }
+          } else if (uniform && Math.abs(uniform - 1) > 0.005) {
+            scaleRatio = { x: uniform, y: uniform, uniformScale: uniform };
           }
         }
       }
@@ -939,17 +1217,46 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
         }
       }
 
-      // Auto-layout children render in visual axis order (y for VERTICAL, x for HORIZONTAL)
+      // Auto-layout children render in visual reading order (wrap flips primary/secondary sort axes).
+      // Preserve Figma's exact layer stacking order via zIndex whenever ABSOLUTE children coexist with flow children.
       if (normalized.autoLayout && normalized.children.length > 1) {
-        if (normalized.autoLayout.mode === "VERTICAL") {
-          normalized.children.sort((a, b) => a.y - b.y || a.x - b.x);
-        } else if (normalized.autoLayout.mode === "HORIZONTAL") {
-          normalized.children.sort((a, b) => a.x - b.x || a.y - b.y);
+        const hasAbs = normalized.children.some((c) => c.layoutPositioning === "ABSOLUTE");
+        if (hasAbs) {
+          const reverseZ = (effectiveFigNode as unknown as { stackReverseZIndex?: boolean }).stackReverseZIndex === true;
+          const total = normalized.children.length;
+          normalized.children.forEach((c, idx) => {
+            c.zIndex = reverseZ ? total - idx : idx + 1;
+          });
+        }
+
+        const compareFlow =
+          normalized.autoLayout.mode === "VERTICAL"
+            ? normalized.autoLayout.wrap
+              ? (a: NormalizedNode, b: NormalizedNode) => Math.round(a.x) - Math.round(b.x) || a.y - b.y
+              : (a: NormalizedNode, b: NormalizedNode) => a.y - b.y || a.x - b.x
+            : normalized.autoLayout.mode === "HORIZONTAL"
+              ? normalized.autoLayout.wrap
+                ? (a: NormalizedNode, b: NormalizedNode) => Math.round(a.y) - Math.round(b.y) || a.x - b.x
+                : (a: NormalizedNode, b: NormalizedNode) => a.x - b.x || a.y - b.y
+              : null;
+
+        if (compareFlow) {
+          if (hasAbs) {
+            const flowSorted = normalized.children
+              .filter((c) => c.layoutPositioning !== "ABSOLUTE")
+              .sort(compareFlow);
+            let fi = 0;
+            normalized.children = normalized.children.map((c) =>
+              c.layoutPositioning === "ABSOLUTE" ? c : flowSorted[fi++],
+            );
+          } else {
+            normalized.children.sort(compareFlow);
+          }
         }
       }
 
       if (scaleRatio) {
-        scaleNodeSubtree(normalized, scaleRatio.x, scaleRatio.y);
+        scaleNodeSubtree(normalized, scaleRatio.x, scaleRatio.y, scaleRatio.uniformScale);
       }
     }
 

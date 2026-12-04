@@ -57,6 +57,7 @@ export interface NodeCssOptions {
   isIncludeRoot?: boolean;
   parentMode?: ParentLayoutMode;
   hasAbsoluteChildren?: boolean;
+  parentBorderOffset?: { top: number; left: number };
 }
 
 export class CssCollector {
@@ -124,16 +125,31 @@ export class CssCollector {
         decls.push(`height: ${node.height}px;`);
       }
     } else if (isAbsoluteInParent) {
+      const offL = options.parentBorderOffset?.left ?? 0;
+      const offT = options.parentBorderOffset?.top ?? 0;
+      const adjLeft = Math.round((node.x - offL) * 100) / 100;
+      const adjTop = Math.round((node.y - offT) * 100) / 100;
       decls.push("position: absolute;");
-      decls.push(`left: ${node.x}px;`);
-      decls.push(`top: ${node.y}px;`);
+      decls.push(`left: ${adjLeft}px;`);
+      decls.push(`top: ${adjTop}px;`);
+      if (typeof node.zIndex === "number") {
+        decls.push(`z-index: ${node.zIndex};`);
+      }
     }
 
     // 2. Own layout container behavior
     if (node.autoLayout) {
       const al = node.autoLayout;
       if (options.hasAbsoluteChildren) {
+        if (!isAbsoluteInParent) {
+          decls.push("position: relative;");
+        }
+        decls.push("isolation: isolate;");
+      } else if (!isAbsoluteInParent && typeof node.zIndex === "number") {
         decls.push("position: relative;");
+      }
+      if (!isAbsoluteInParent && typeof node.zIndex === "number") {
+        decls.push(`z-index: ${node.zIndex};`);
       }
       if (al.mode === "GRID") {
         decls.push("display: grid;");
@@ -143,10 +159,19 @@ export class CssCollector {
       }
       if (al.wrap) {
         decls.push("flex-wrap: wrap;");
+        decls.push("align-content: flex-start;");
       }
       const isSpaceBetween = al.primaryAlign === "SPACE_EVENLY" || al.primaryAlign === "SPACE_BETWEEN";
       // In Figma, Auto (space-between) ignores stale stackSpacing values and distributes free space
-      if (al.gap > 0 && !isSpaceBetween) {
+      if (al.wrap) {
+        const mainGap = isSpaceBetween ? 0 : al.gap;
+        const crossGap = al.counterGap ?? mainGap;
+        const rowGap = al.mode === "HORIZONTAL" ? crossGap : mainGap;
+        const colGap = al.mode === "HORIZONTAL" ? mainGap : crossGap;
+        if (rowGap > 0 || colGap > 0) {
+          decls.push(rowGap === colGap ? `gap: ${rowGap}px;` : `gap: ${rowGap}px ${colGap}px;`);
+        }
+      } else if (al.gap > 0 && !isSpaceBetween) {
         decls.push(`gap: ${al.gap}px;`);
       }
       const effPad = { ...al.padding };
@@ -162,6 +187,17 @@ export class CssCollector {
           effPad.bottom = 0;
         }
       }
+      // Figma draws INSIDE strokes within the box edge without adding to padding; compensate for CSS border-box
+      if (node.borderColor) {
+        const bt = node.borderSides ? node.borderSides.top : (node.borderWidth ?? 0);
+        const br = node.borderSides ? node.borderSides.right : (node.borderWidth ?? 0);
+        const bb = node.borderSides ? node.borderSides.bottom : (node.borderWidth ?? 0);
+        const bl = node.borderSides ? node.borderSides.left : (node.borderWidth ?? 0);
+        if (bt > 0 && effPad.top >= bt) effPad.top = Math.round((effPad.top - bt) * 100) / 100;
+        if (br > 0 && effPad.right >= br) effPad.right = Math.round((effPad.right - br) * 100) / 100;
+        if (bb > 0 && effPad.bottom >= bb) effPad.bottom = Math.round((effPad.bottom - bb) * 100) / 100;
+        if (bl > 0 && effPad.left >= bl) effPad.left = Math.round((effPad.left - bl) * 100) / 100;
+      }
       const pad = formatPadding(effPad);
       if (pad) {
         decls.push(`padding: ${pad};`);
@@ -173,15 +209,20 @@ export class CssCollector {
       if (jc) {
         decls.push(`justify-content: ${jc};`);
       }
-      const ai = mapCounterAlign(al.counterAlign);
-      if (ai) {
-        decls.push(`align-items: ${ai};`);
-      }
+      // In Figma, Auto Layout counter-axis defaults to MIN (flex-start), whereas CSS Flexbox defaults to stretch
+      const ai = mapCounterAlign(al.counterAlign) ?? "flex-start";
+      decls.push(`align-items: ${ai};`);
     } else if (!options.isPageRoot && !options.isIncludeRoot && node.children.length > 0 && node.type !== "TEXT") {
       // Non-auto-layout container establishes a coordinate context for absolute children
       if (!isAbsoluteInParent) {
         decls.push("position: relative;");
+        if (typeof node.zIndex === "number") {
+          decls.push(`z-index: ${node.zIndex};`);
+        }
       }
+    } else if (!options.isPageRoot && !options.isIncludeRoot && !isAbsoluteInParent && typeof node.zIndex === "number") {
+      decls.push("position: relative;");
+      decls.push(`z-index: ${node.zIndex};`);
     }
 
     // 3. Flex item sizing inside auto-layout parent
@@ -205,7 +246,7 @@ export class CssCollector {
           decls.push("flex-shrink: 0;");
         } else if (isAbsoluteInParent) {
           if (node.width > 0) decls.push(`width: ${node.width}px;`);
-        } else if (!node.flexGrow && node.width > 0) {
+        } else if (!node.flexGrow && node.alignSelf !== "STRETCH" && node.width > 0) {
           decls.push(`width: ${node.width}px;`);
           decls.push("max-width: 100%;");
           decls.push("flex-shrink: 0;");
@@ -229,7 +270,7 @@ export class CssCollector {
           if (node.height > 0 && !hugH) decls.push(`height: ${node.height}px;`);
         } else {
           if (!hugW && !node.flexGrow && !stretchedW && node.width > 0) {
-            if (node.width >= 900) {
+            if (node.width >= 900 && parentMode !== "auto-h") {
               decls.push("width: 100%;");
               decls.push(`max-width: ${node.width}px;`);
             } else {
@@ -244,7 +285,7 @@ export class CssCollector {
       } else {
         // Freeform frame, rectangle, image, or group
         if (node.width > 0) {
-          if (!isAbsoluteInParent && node.width >= 900) {
+          if (!isAbsoluteInParent && parentMode !== "auto-h" && node.width >= 900) {
             decls.push("width: 100%;");
             decls.push(`max-width: ${node.width}px;`);
           } else {
@@ -430,6 +471,15 @@ ol {
   list-style: none;
 }
 
+.fig-text-list {
+  padding-left: 1.5em;
+  list-style: disc;
+}
+
+.fig-text-list--ordered {
+  list-style: decimal;
+}
+
 h1,
 h2,
 h3,
@@ -461,11 +511,25 @@ button {
 .fig-site-nav {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
   padding: 12px 20px;
   background-color: #f5f5f5;
   border-bottom: 1px solid #e0e0e0;
   font-size: 14px;
+}
+
+.fig-site-nav__sep {
+  color: #bdbdbd;
+}
+
+.fig-site-nav__label {
+  font-weight: 700;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: #e0e0e0;
+  color: #333333;
 }
 
 .fig-site-nav a:hover {

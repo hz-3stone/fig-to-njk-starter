@@ -51,6 +51,15 @@ ol {
   list-style: none;
 }
 
+.fig-text-list {
+  padding-left: 1.5em;
+  list-style: disc;
+}
+
+.fig-text-list--ordered {
+  list-style: decimal;
+}
+
 h1,
 h2,
 h3,
@@ -82,11 +91,25 @@ button {
 .fig-site-nav {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
   padding: 12px 20px;
   background-color: #f5f5f5;
   border-bottom: 1px solid #e0e0e0;
   font-size: 14px;
+}
+
+.fig-site-nav__sep {
+  color: #bdbdbd;
+}
+
+.fig-site-nav__label {
+  font-weight: 700;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: #e0e0e0;
+  color: #333333;
 }
 
 .fig-site-nav a:hover {

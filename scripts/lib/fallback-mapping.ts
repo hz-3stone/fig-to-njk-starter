@@ -28,13 +28,25 @@ function isIgnoredCanvas(name: string): boolean {
 }
 
 const NON_PAGE_FRAME_PATTERNS = [
-  /^(incl|btn|icon|label|acc|modal|popup|dialog|tooltip|badge|chip|tag)[-_]/i,
+  /^(incl|inc|btn|icon|label|acc|modal|popup|dialog|tooltip|badge|chip|tag|bnr|banner|card|parts?|component)[-_]/i,
   /^frame\s+\d+$/i,
+  /^ogp$/i,
+  /^(include|label|icon|btn)$/i,
   /ローディング|loading/i,
 ];
 
+function isComponentSetFrame(node: NormalizedNode): boolean {
+  if (node.type === "COMPONENT_SET" || node.type === "SYMBOL") return true;
+  // Fallback for parsed JSON where Figma State Groups still have type === "FRAME"
+  if (node.children.length > 0 && node.children.every((c) => c.type === "SYMBOL")) {
+    return true;
+  }
+  return false;
+}
+
 function isPageCandidateFrame(node: NormalizedNode): boolean {
   if (node.type !== "FRAME") return false;
+  if (isComponentSetFrame(node)) return false;
   if (node.width < 320 || node.height < 400 || node.width > 2600) return false;
   if (NON_PAGE_FRAME_PATTERNS.some((re) => re.test(node.name.trim()))) return false;
   return true;
@@ -79,27 +91,108 @@ function selectTargetCanvas(doc: ParsedFigDocument): NormalizedCanvas | null {
   return scored[0]?.canvas ?? doc.canvases[0];
 }
 
-function slugifyName(rawName: string, index: number): string {
-  const lowered = rawName.trim().toLowerCase();
-  if (/(^|[_\-\s(（])(index|home|top|ホーム|トップ)($|[_\-\s)）])/.test(lowered)) {
-    return "index";
-  }
+const SP_TOKEN_RE = /(?:^|[^a-z0-9])(sp|mobile)(?:$|[^a-z0-9])/i;
+const SP_JA_RE = /スマホ|モバイル/;
 
-  // Extract parenthesized English hint if present, e.g. "3_知る（Concept）" -> "concept"
-  const parenMatch = rawName.match(/[（(]([A-Za-z0-9][A-Za-z0-9\s\-_]*)[)）]/);
-  const candidate = parenMatch ? parenMatch[1] : rawName;
+const JA_STATE_MODIFIERS: Array<[RegExp, string]> = [
+  [/テンプレ(?:ート)?/, "template"],
+  [/モーダル/, "modal"],
+  [/ドロワー/, "drawer"],
+  [/メニュー/, "menu"],
+  [/検索/, "search"],
+  [/一覧/, "list"],
+  [/詳細/, "detail"],
+  [/確認/, "confirm"],
+  [/完了/, "complete"],
+  [/エラー/, "error"],
+];
 
-  const ascii = candidate
+function isSpName(rawName: string): boolean {
+  return SP_TOKEN_RE.test(rawName) || SP_JA_RE.test(rawName);
+}
+
+function toAsciiKebab(value: string): string {
+  return value
     .normalize("NFKD")
     .replace(/[^\x00-\x7F]/g, " ")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
 
-  if (ascii.length >= 2 && !/^\d+$/.test(ascii)) {
-    return ascii;
+function extractModifierTokens(remainder: string, existingTokens: Set<string>): string[] {
+  const mods: string[] = [];
+  const addMod = (tok: string) => {
+    if (!tok || /^\d+$/.test(tok) || tok === "pc" || tok === "sp" || tok === "mobile") return;
+    if (!existingTokens.has(tok) && !mods.includes(tok)) {
+      mods.push(tok);
+    }
+  };
+
+  for (const [re, slug] of JA_STATE_MODIFIERS) {
+    if (re.test(remainder)) {
+      addMod(slug);
+    }
   }
-  return `page-${index + 1}`;
+
+  // Strip leading numeric prefixes like "01." or "08-2." before collecting ASCII modifier words
+  const withoutNumbers = remainder.replace(/(?:^|\s)\d+(?:[-._]\d+)*[._\-\s]?/g, " ");
+  const asciiWords = withoutNumbers
+    .normalize("NFKD")
+    .replace(/[^\x00-\x7F]/g, " ")
+    .toLowerCase()
+    .match(/[a-z][a-z0-9]*/g);
+
+  if (asciiWords) {
+    for (const w of asciiWords) {
+      addMod(w);
+    }
+  }
+
+  return mods;
+}
+
+function slugifyName(rawName: string, index: number): string {
+  const trimmed = rawName.trim();
+  const isSp = isSpName(trimmed);
+
+  // Extract parenthesized English hint if present, e.g. "02.施設案内（Facility）SP" -> base "Facility"
+  const parenMatch = trimmed.match(/[（(]([A-Za-z0-9][A-Za-z0-9\s\-_]*)[)）]/);
+  const baseRaw = parenMatch ? parenMatch[1] : trimmed;
+  const remainder = parenMatch ? trimmed.replace(parenMatch[0], " ") : "";
+
+  const isHome =
+    /(?:^|[^a-z0-9])(index|home|top)(?:$|[^a-z0-9])/i.test(baseRaw) ||
+    /(?:^|[\s._\-（(])(ホーム|トップ)(?:$|[\s._\-）)])/.test(trimmed);
+
+  let baseSlug: string;
+  if (isHome) {
+    baseSlug = "home";
+  } else {
+    const stripped = baseRaw
+      .replace(/^\d+(?:[-._]\d+)*[._\-\s]+/, "")
+      .replace(/(?:^|[^a-z0-9])(sp|mobile)(?:$|[^a-z0-9])/gi, " ");
+    const ascii = toAsciiKebab(stripped);
+    baseSlug = ascii.length >= 2 && !/^\d+$/.test(ascii) ? ascii : `page-${index + 1}`;
+  }
+
+  const existingTokens = new Set(baseSlug.split("-").filter(Boolean));
+  const modifiers = extractModifierTokens(remainder, existingTokens);
+
+  if (isHome && !isSp && modifiers.length === 0) {
+    return "index";
+  }
+
+  const combined = modifiers.length > 0 ? `${baseSlug}-${modifiers.join("-")}` : baseSlug;
+  return isSp ? `sp/${combined}` : combined;
+}
+
+function isHeaderNodeName(name: string): boolean {
+  return /(?:^|[^a-z0-9])(header|hdr)(?:$|[^a-z0-9])/i.test(name) || name.includes("ヘッダー");
+}
+
+function isFooterNodeName(name: string): boolean {
+  return /(?:^|[^a-z0-9])(footer|ftr)(?:$|[^a-z0-9])/i.test(name) || name.includes("フッター");
 }
 
 function detectSharedIncludes(pages: NormalizedNode[]): IncludeMapping[] {
@@ -110,8 +203,7 @@ function detectSharedIncludes(pages: NormalizedNode[]): IncludeMapping[] {
   // Scan top-level direct children of candidate pages for header/footer frames or instances
   for (const page of pages) {
     for (const child of page.children) {
-      const n = child.name.toLowerCase();
-      if (!foundHeader && (n.includes("header") || /\bhdr\b/.test(n) || n.includes("ヘッダー"))) {
+      if (!foundHeader && isHeaderNodeName(child.name)) {
         if (child.width >= 300) {
           includes.push({
             id: "header",
@@ -125,7 +217,7 @@ function detectSharedIncludes(pages: NormalizedNode[]): IncludeMapping[] {
           foundHeader = true;
         }
       }
-      if (!foundFooter && (n.includes("footer") || /\bftr\b/.test(n) || n.includes("フッター"))) {
+      if (!foundFooter && isFooterNodeName(child.name)) {
         if (child.width >= 300) {
           includes.push({
             id: "footer",
@@ -154,14 +246,20 @@ export function buildFallbackMapping(doc: ParsedFigDocument): FigMappingConfig {
   if (targetCanvas) {
     pageNodes = collectCandidatePageFrames(targetCanvas);
     if (pageNodes.length === 0) {
-      pageNodes = targetCanvas.children.filter((c) => c.type === "FRAME").slice(0, 10);
+      pageNodes = targetCanvas.children
+        .filter((c) => c.type === "FRAME" && !isComponentSetFrame(c))
+        .slice(0, 10);
     }
   }
 
-  // Keep fallback deterministic and bounded for very large canvases
+  // Keep fallback deterministic: PC pages before SP variants, then by canvas position
   pageNodes = [...pageNodes]
-    .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
-    .slice(0, 20);
+    .sort((a, b) => {
+      const aSp = isSpName(a.name) ? 1 : 0;
+      const bSp = isSpName(b.name) ? 1 : 0;
+      return aSp - bSp || a.y - b.y || a.x - b.x || a.id.localeCompare(b.id);
+    })
+    .slice(0, 40);
 
   const usedSlugs = new Set<string>();
   const pages: PageMapping[] = pageNodes.map((node, idx) => {
@@ -176,7 +274,7 @@ export function buildFallbackMapping(doc: ParsedFigDocument): FigMappingConfig {
     usedSlugs.add(slug);
 
     return {
-      id: slug,
+      id: slug.replace(/\//g, "-"),
       slug,
       outputFile: `${slug}.njk`,
       title: node.name,

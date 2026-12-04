@@ -39,6 +39,7 @@ export interface NormalizedPadding {
 export interface NormalizedAutoLayout {
   mode: "HORIZONTAL" | "VERTICAL" | "GRID";
   gap: number;
+  counterGap?: number;
   wrap: boolean;
   padding: NormalizedPadding;
   primaryAlign?: string;
@@ -59,6 +60,7 @@ export interface NormalizedTextStyle {
   autoResize?: string;
   isSingleLine?: boolean;
   leadingTrim?: string;
+  listType?: "UNORDERED_LIST" | "ORDERED_LIST";
 }
 
 export interface NormalizedShadow {
@@ -84,6 +86,9 @@ export interface NormalizedSvgPath {
   fillRule?: "evenodd" | "nonzero";
   stroke?: string;
   strokeWidth?: number;
+  strokeLinecap?: string;
+  strokeLinejoin?: string;
+  vectorEffect?: "non-scaling-stroke";
 }
 
 export interface NormalizedMaskClip {
@@ -117,6 +122,7 @@ export interface NormalizedNode {
   flexGrow?: number;
   alignSelf?: string;
   layoutPositioning?: string;
+  zIndex?: number;
   backgroundColor?: string;
   backgroundGradient?: string;
   borderColor?: string;

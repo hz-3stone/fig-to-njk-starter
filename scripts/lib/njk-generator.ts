@@ -38,11 +38,22 @@ function sanitizeIdentifier(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-function inferSemanticTag(node: NormalizedNode, config: FigMappingConfig): SemanticTag {
+function inferSemanticTag(
+  node: NormalizedNode,
+  config: FigMappingConfig,
+  ctx?: { insideHeader?: boolean; insideFooter?: boolean; insideInteractive?: boolean },
+): SemanticTag {
   const mapped = config.semanticTags?.[node.id];
-  if (mapped) return mapped;
+  if (mapped) {
+    if (ctx?.insideInteractive && (mapped === "button" || mapped === "a")) {
+      return node.type === "TEXT" ? "span" : "div";
+    }
+    return mapped;
+  }
 
-  if (config.links?.[node.id]) return "a";
+  if (config.links?.[node.id]) {
+    return ctx?.insideInteractive ? (node.type === "TEXT" ? "span" : "div") : "a";
+  }
 
   if (node.type === "TEXT") {
     const fs = node.textStyle?.fontSize ?? 16;
@@ -52,14 +63,23 @@ function inferSemanticTag(node: NormalizedNode, config: FigMappingConfig): Seman
     return "p";
   }
 
-  const lower = node.name.toLowerCase();
-  if (lower.includes("header") || /\bhdr\b/.test(lower)) return "header";
-  if (lower.includes("footer") || /\bftr\b/.test(lower)) return "footer";
-  if (lower.includes("nav") || lower.includes("menu") || lower.includes("ナビ")) return "nav";
-  if (lower.includes("main") || lower.includes("メイン")) return "main";
-  if (lower.includes("section") || lower.includes("sec") || lower.includes("セクション")) return "section";
+  const name = node.name;
+  const lower = name.toLowerCase();
+  if (/(?:^|[^a-z0-9])(header|hdr)(?:$|[^a-z0-9])/i.test(name) || name.includes("ヘッダー")) {
+    return ctx?.insideHeader ? "div" : "header";
+  }
+  if (/(?:^|[^a-z0-9])(footer|ftr)(?:$|[^a-z0-9])/i.test(name) || name.includes("フッター")) {
+    return ctx?.insideFooter ? "div" : "footer";
+  }
+  if (lower.includes("nav") || lower.includes("menu") || name.includes("ナビ")) return "nav";
+  if (lower.includes("main") || name.includes("メイン")) return "main";
+  if (lower.includes("section") || /(?:^|[^a-z0-9])sec(?:$|[^a-z0-9])/i.test(name) || name.includes("セクション")) {
+    return "section";
+  }
   if (lower.includes("article") || lower.includes("card")) return "article";
-  if (lower.includes("btn") || lower.includes("button") || lower.includes("ボタン")) return "button";
+  if (lower.includes("btn") || lower.includes("button") || name.includes("ボタン")) {
+    return ctx?.insideInteractive ? "div" : "button";
+  }
 
   return "div";
 }
@@ -145,6 +165,14 @@ interface RenderContext {
   usedFonts: Set<string>;
   activeLoopBindings?: Map<string, { expr: string; type: "text" | "image" | "href" }>;
   insideIncludeId?: string;
+  insideHeader?: boolean;
+  insideFooter?: boolean;
+  insideInteractive?: boolean;
+  includeRootOverride?: {
+    tag: SemanticTag;
+    extraClasses: string[];
+    role?: string;
+  };
 }
 
 const SYSTEM_FONT_FAMILIES = new Set([
@@ -189,6 +217,9 @@ function renderSvgNode(node: NormalizedNode, className: string, indent: string):
     if (p.fillRule && p.fillRule !== "nonzero") attrs.push(`fill-rule="${p.fillRule}"`);
     if (p.stroke) attrs.push(`stroke="${escapeAttr(p.stroke)}"`);
     if (p.strokeWidth) attrs.push(`stroke-width="${p.strokeWidth}"`);
+    if (p.strokeLinecap) attrs.push(`stroke-linecap="${escapeAttr(p.strokeLinecap)}"`);
+    if (p.strokeLinejoin) attrs.push(`stroke-linejoin="${escapeAttr(p.strokeLinejoin)}"`);
+    if (p.vectorEffect) attrs.push(`vector-effect="${p.vectorEffect}"`);
     return `${indent}  <path ${attrs.join(" ")} />`;
   });
 
@@ -205,6 +236,7 @@ function renderNode(
   indent: string,
   parentMode: ParentLayoutMode,
   isRoot = false,
+  parentBorderOffset?: { top: number; left: number },
 ): string {
   if (ctx.ignoreIds.has(node.id)) {
     return "";
@@ -248,6 +280,7 @@ function renderNode(
     isIncludeRoot: isRoot && Boolean(ctx.insideIncludeId),
     parentMode,
     hasAbsoluteChildren,
+    parentBorderOffset,
   });
 
   const loopBinding = ctx.activeLoopBindings?.get(node.id);
@@ -277,7 +310,7 @@ function renderNode(
     if (node.textStyle?.fontFamily) {
       ctx.usedFonts.add(node.textStyle.fontFamily);
     }
-    const tag = inferSemanticTag(node, ctx.config);
+    const tag = inferSemanticTag(node, ctx.config, ctx);
     const variableExpr = ctx.config.variables?.[node.id];
     let innerHtml: string;
     if (loopBinding && loopBinding.type === "text") {
@@ -285,10 +318,32 @@ function renderNode(
     } else if (variableExpr && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(variableExpr)) {
       innerHtml = `{{ ${variableExpr} }}`;
     } else {
-      innerHtml = escapeHtml(node.text ?? "").replace(/\r?\n/g, "<br>");
+      innerHtml = escapeHtml(node.text ?? "").replace(/\r?\n|\u2028|\u2029/g, "<br>");
     }
 
     const href = ctx.config.links?.[node.id];
+    const listType = node.textStyle?.listType;
+    if (
+      listType &&
+      !(loopBinding && loopBinding.type === "text") &&
+      !(variableExpr && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(variableExpr)) &&
+      tag !== "a" &&
+      tag !== "button"
+    ) {
+      const listTag = listType === "ORDERED_LIST" ? "ol" : "ul";
+      const listClass =
+        listType === "ORDERED_LIST"
+          ? `fig-text-list fig-text-list--ordered ${className}`
+          : `fig-text-list ${className}`;
+      const items = (node.text ?? "")
+        .split(/\r?\n|\u2028|\u2029/)
+        .map((line) => `${indent}  <li>${escapeHtml(line)}</li>`);
+      return [
+        `${indent}<${listTag} class="${listClass}" data-fig-id="${escapeAttr(node.id)}">`,
+        ...items,
+        `${indent}</${listTag}>`,
+      ].join("\n");
+    }
     if (tag === "a") {
       return `${indent}<a class="${className}" href="${escapeAttr(href ?? "#")}" data-fig-id="${escapeAttr(node.id)}">${innerHtml}</a>`;
     }
@@ -299,8 +354,27 @@ function renderNode(
   }
 
   // Container node
-  const tag = isRoot ? "div" : inferSemanticTag(node, ctx.config);
-  const attrs: string[] = [`class="${className}"`, `data-fig-id="${escapeAttr(node.id)}"`];
+  const includeOverride = isRoot ? ctx.includeRootOverride : undefined;
+  const tag: SemanticTag = includeOverride
+    ? includeOverride.tag
+    : isRoot
+      ? "div"
+      : inferSemanticTag(node, ctx.config, ctx);
+  const fullClass = includeOverride
+    ? [...includeOverride.extraClasses, className].join(" ")
+    : className;
+  const attrs: string[] = [`class="${fullClass}"`];
+  const roleAttr =
+    includeOverride?.role ??
+    (tag === "header" && !ctx.insideHeader
+      ? "banner"
+      : tag === "footer" && !ctx.insideFooter
+        ? "contentinfo"
+        : undefined);
+  if (roleAttr) {
+    attrs.push(`role="${escapeAttr(roleAttr)}"`);
+  }
+  attrs.push(`data-fig-id="${escapeAttr(node.id)}"`);
   if (tag === "a") {
     attrs.push(`href="${escapeAttr(ctx.config.links?.[node.id] ?? "#")}"`);
   } else if (tag === "button") {
@@ -339,8 +413,25 @@ function renderNode(
 
   // Preserve Figma's natural layer order (parentIndex.position) for accurate stacking & layout
   const childParentMode = getLayoutModeForChildren(node);
+  const entersInteractive = tag === "button" || tag === "a";
+  const childCtx: RenderContext =
+    ctx.includeRootOverride || tag === "header" || tag === "footer" || entersInteractive
+      ? {
+          ...ctx,
+          includeRootOverride: undefined,
+          insideHeader: ctx.insideHeader || tag === "header",
+          insideFooter: ctx.insideFooter || tag === "footer",
+          insideInteractive: ctx.insideInteractive || entersInteractive,
+        }
+      : ctx;
+  const ownBorderOffset = node.borderColor
+    ? {
+        top: node.borderSides ? node.borderSides.top : (node.borderWidth ?? 0),
+        left: node.borderSides ? node.borderSides.left : (node.borderWidth ?? 0),
+      }
+    : undefined;
   for (const child of node.children) {
-    const rendered = renderNode(child, ctx, `${indent}  `, childParentMode, false);
+    const rendered = renderNode(child, childCtx, `${indent}  `, childParentMode, false, ownBorderOffset);
     if (rendered) {
       renderedChildren.push(rendered);
     }
@@ -465,10 +556,22 @@ function buildBaseLayout(
   googleFontsUrl: string | null,
 ): string {
   const lang = config.site.lang ?? "ja";
-  const navItems = pages.map((p) => {
+  const pcPages = pages.filter((p) => !p.slug.startsWith("sp/"));
+  const spPages = pages.filter((p) => p.slug.startsWith("sp/"));
+
+  const toNavLink = (p: PageMapping) => {
     const href = p.slug === "index" ? "/" : `/${p.slug}/`;
     return `      <a href="${href}">${escapeHtml(p.title)}</a>`;
-  });
+  };
+
+  const navItems: string[] = pcPages.map(toNavLink);
+  if (spPages.length > 0) {
+    if (pcPages.length > 0) {
+      navItems.push(`      <span class="fig-site-nav__sep" aria-hidden="true">|</span>`);
+    }
+    navItems.push(`      <span class="fig-site-nav__label">SP</span>`);
+    navItems.push(...spPages.map(toNavLink));
+  }
 
   const fontLinks = googleFontsUrl
     ? [
@@ -556,6 +659,10 @@ export function generateSiteFromParsedFig(
       continue;
     }
     const cleanFile = sanitizeIncludePath(inc.file || `${inc.name}.njk`);
+    const wrapperTag: SemanticTag = inc.tag ?? inferSemanticTag(node, config);
+    const resolvedRole =
+      inc.role ??
+      (wrapperTag === "header" ? "banner" : wrapperTag === "footer" ? "contentinfo" : undefined);
     const incCtx: RenderContext = {
       config,
       css,
@@ -566,16 +673,17 @@ export function generateSiteFromParsedFig(
       figData,
       usedFonts,
       insideIncludeId: cleanFile,
+      includeRootOverride: {
+        tag: wrapperTag,
+        extraClasses: ["fig-include", `fig-include--${sanitizeIdentifier(inc.name, "part")}`],
+        role: resolvedRole,
+      },
     };
 
-    const innerBody = renderNode(node, incCtx, "  ", "root", true);
-    const wrapperTag = inc.tag ?? "div";
-    const roleAttr = inc.role ? ` role="${escapeAttr(inc.role)}"` : "";
+    const renderedInclude = renderNode(node, incCtx, "", "root", true);
     const content = [
       `{# Shared partial: ${inc.name} (source node: ${inc.nodeId}) #}`,
-      `<${wrapperTag} class="fig-include fig-include--${sanitizeIdentifier(inc.name, "part")}"${roleAttr}>`,
-      innerBody,
-      `</${wrapperTag}>`,
+      renderedInclude,
       ``,
     ].join("\n");
 
