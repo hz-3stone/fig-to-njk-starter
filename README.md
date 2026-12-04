@@ -37,8 +37,8 @@ Figma の `.fig` ファイルから、将来的な **a-blog cms（Twig）への�
 ## セットアップ手順
 
 ### 前提環境
-- Node.js 20 以上（推奨: Node.js 22 / 24）
-- npm 10 以上
+- Node.js 22.22 以上（推奨: Node.js 24）
+- npm 11 以上
 
 ### インストール
 ```bash
