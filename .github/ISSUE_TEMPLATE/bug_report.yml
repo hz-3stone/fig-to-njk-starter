@@ -1,0 +1,63 @@
+name: バグ報告（Bug Report）
+description: 解析エラー・Nunjucks/CSS生成の不具合・Twig互換チェックの不具合などを報告します
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        バグのご報告ありがとうございます。
+        **重要:** クライアント案件の `.fig` ファイルや実画像、機密テキストは添付しないでください。必要に応じて匿名化した `tmp/canvas-tree.json` の該当箇所のみ抜粋してください。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 発生している事象
+      description: 何が起きたかを簡潔に記述してください。
+      placeholder: 例: npm run build 実行時に INSTANCE ノード内のテキストが展開されない
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 再現手順
+      description: 問題を再現するためのコマンドや設定を記述してください。
+      placeholder: |
+        1. `npm run parse` を実行
+        2. `config/fig-mapping.json` に以下を設定
+        3. `npm run build` を実行するとエラーが発生
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待される動作
+      description: 本来どのような出力・動作になることを期待していましたか？
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: エラーログ / 抜粋（任意）
+      description: コンソール出力や、`tmp/canvas-tree.json` / `config/fig-mapping.json` の該当部分（機密情報を除いたもの）
+      render: text
+
+  - type: input
+    id: environment
+    attributes:
+      label: 実行環境
+      description: OS / Node.js バージョン / npm バージョン
+      placeholder: "例: macOS 15 / Node v24.13.0 / npm 11.6.2"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: 機密情報の確認
+      options:
+        - label: クライアント固有の `.fig` ファイル・画像・非公開情報を含めていないことを確認しました
+          required: true

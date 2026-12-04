@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: README / 運用フローを確認する
+    url: https://github.com/hz-3stone/fig-to-njk-starter#readme
+    about: セットアップ手順・AGENT.md を使った運用フロー・npm scripts 一覧
+  - name: AGENT.md（AI前処理フェーズ指示書）を確認する
+    url: https://github.com/hz-3stone/fig-to-njk-starter/blob/main/AGENT.md
+    about: config/fig-mapping.json の判定ルールと出力スキーマ

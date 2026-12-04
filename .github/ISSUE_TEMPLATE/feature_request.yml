@@ -1,0 +1,40 @@
+name: 機能要望・改善提案（Feature Request）
+description: 新機能・CSS生成の改善・a-blog cms (Twig) 連携強化・AGENT.md の改善などを提案します
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 解決したい課題・ユースケース
+      description: どのような制作・移植シーンで困っていますか？
+      placeholder: 例: Figma の Auto Layout Grid をより正確に CSS Grid テンプレートへ反映したい
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案内容
+      description: 期待する仕様・スキーマ変更・出力イメージがあれば記述してください。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target_phase
+    attributes:
+      label: 関連するフェーズ
+      options:
+        - Phase 1: AI前処理（AGENT.md / fig-mapping.json スキーマ）
+        - Phase 2: .fig 解析（openfig-core / parse）
+        - Phase 2: テンプレート・CSS 生成（njk / css / twig-validator）
+        - 開発環境・ビルド（Eleventy / dev / CI）
+        - ドキュメント・その他
+    validations:
+      required: true
+
+  - type: textarea
+    id: twig_impact
+    attributes:
+      label: Nunjucks / Twig 互換性への影響（任意）
+      description: テンプレート出力構文に影響する場合、Twig 互換性をどう維持するか案があれば記述してください。
