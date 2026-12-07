@@ -102,10 +102,10 @@ npm run build
 
 ## ライブラリとして使う（`.fig` の読み取りだけを使う）
 
-`.fig` を読む部分（`scripts/lib/fig-parser.ts`）は、ほかのリポジトリから npm のパッケージとして使えます。インストールしたときに `prepare` が JavaScript（`dist-lib/`）に変換します。
+`.fig` を読む部分（`scripts/lib/fig-parser.ts`）は、npm に公開したパッケージとして、ほかのリポジトリから使えます。パッケージには、JavaScript に変換済みのファイル（`dist-lib/`）だけが入っています。
 
 ```bash
-npm install --save-dev github:hz-3stone/fig-to-njk-starter#v0.3.0
+npm install --save-dev fig-to-njk-starter@^0.3.0
 ```
 
 ```js
@@ -129,6 +129,14 @@ raw.nodeMap.get("450:5197");
 
 型は `fig-to-njk-starter/types` から読み込めます。
 
+### 新しい版を公開する手順
+
+公開できるのは、npm の `fig-to-njk-starter` に権限があるアカウントだけです。
+
+1. `package.json` の `version` を上げて、master にマージする
+2. master で `npm publish` を実行する（`prepack` が `dist-lib/` を作ってから公開する）
+3. `git tag v<版>` を付けて push する
+
 ---
 
 ## npm scripts 一覧
@@ -141,7 +149,7 @@ raw.nodeMap.get("450:5197");
 | `npm run build` | `.njk` / CSS / 画像の生成から Eleventy による `dist/` 書き出しまでを一括実行 |
 | `npm run test:fixture` | ダミーデータによるエンドツーエンドビルド検証および Twig 互換構文チェックを実行 |
 | `npm run typecheck` | TypeScript の型チェックを実行 |
-| `npm run build:lib` | `.fig` の読み取りの部分を、ライブラリとして `dist-lib/` に変換（`npm install` のときに自動で実行） |
+| `npm run build:lib` | `.fig` の読み取りの部分を、ライブラリとして `dist-lib/` に変換（`npm pack`・`npm publish` のときに自動で実行） |
 
 ---
 
