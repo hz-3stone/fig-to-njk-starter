@@ -1,0 +1,55 @@
+# リリースを公開したら、同じ版を GitHub Packages にも公開する (リポジトリの「Packages」に出すため)。
+# npmjs.com への公開 (npm publish) は、これまでどおり手元で行う。
+# GitHub Packages の npm は、名前を @<オーナー>/<名前> にする決まりがあるので、公開の直前に名前だけ変える。
+# 前のリリースを公開し直すときは、Actions の画面から「Run workflow」でタグを指定する。
+name: Publish to GitHub Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 公開するタグ (例 v0.3.0)
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: '@hz-3stone'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check that the tag matches package.json
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$version" != "$TAG" ]; then
+            echo "タグ ($TAG) と package.json の版 ($version) が違います" >&2
+            exit 1
+          fi
+
+      - name: Rename to the scoped name for GitHub Packages
+        run: npm pkg set name=@hz-3stone/fig-to-njk-starter
+
+      - name: Publish
+        run: npm publish --registry https://npm.pkg.github.com
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
