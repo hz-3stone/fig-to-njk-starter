@@ -1,6 +1,6 @@
 {
   "name": "fig-to-njk-starter",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Deterministic .fig to a-blog cms (Twig)-compatible Nunjucks static site starter powered by openfig-core and Eleventy",
   "type": "module",
   "engines": {

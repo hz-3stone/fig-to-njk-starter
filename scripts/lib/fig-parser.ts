@@ -324,13 +324,14 @@ function inferFontWeight(style: string | undefined): number | undefined {
   return undefined;
 }
 
-function resolveDominantTextStyleOverride(node: FigNode): Record<string, unknown> | undefined {
-  const td = node.textData as
+function resolveDominantTextStyleOverride(
+  td:
     | {
         characterStyleIDs?: number[];
         styleOverrideTable?: Array<Record<string, unknown>>;
       }
-    | undefined;
+    | undefined,
+): Record<string, unknown> | undefined {
   if (!td || !Array.isArray(td.characterStyleIDs) || !Array.isArray(td.styleOverrideTable)) {
     return undefined;
   }
@@ -353,10 +354,19 @@ function resolveDominantTextStyleOverride(node: FigNode): Record<string, unknown
   return td.styleOverrideTable.find((entry) => entry.styleID === topId);
 }
 
-function extractTextStyle(node: FigNode, overriddenText?: string): NormalizedTextStyle | undefined {
+function extractTextStyle(
+  doc: FigDocument,
+  node: FigNode,
+  overriddenText?: string,
+  fillOverrideState?: { hasNodeFillOverride: boolean; hasTextStyleOverride: boolean },
+): NormalizedTextStyle | undefined {
   if (node.type !== "TEXT") return undefined;
   const style: NormalizedTextStyle = {};
-  const dominantOverride = resolveDominantTextStyleOverride(node);
+  const dominantOverride = resolveDominantTextStyleOverride(
+    node.textData as
+      | { characterStyleIDs?: number[]; styleOverrideTable?: Array<Record<string, unknown>> }
+      | undefined,
+  );
 
   const effFontName =
     (dominantOverride?.fontName as { family?: string; style?: string } | undefined) ?? node.fontName;
@@ -428,7 +438,19 @@ function extractTextStyle(node: FigNode, overriddenText?: string): NormalizedTex
     style.textAlign = map[node.textAlignHorizontal];
   }
 
-  const color = extractSolidColor(node.fillPaints);
+  // Text color precedence:
+  // 1. Dominant rich-text styleOverrideTable fill (unless superseded by an instance-level fill override without its own textData style table)
+  // 2. Node-level effective fillPaints (already resolved from symbolOverrides / styleIdForFill / base fillPaints)
+  const allowRichFill =
+    !fillOverrideState?.hasNodeFillOverride || fillOverrideState.hasTextStyleOverride;
+  const richFillPaints = allowRichFill
+    ? resolveStylePaints(
+        doc,
+        dominantOverride?.styleIdForFill,
+        Array.isArray(dominantOverride?.fillPaints) ? (dominantOverride.fillPaints as FigPaint[]) : undefined,
+      )
+    : undefined;
+  const color = extractSolidColor(richFillPaints) ?? extractSolidColor(node.fillPaints);
   if (color) style.color = color;
 
   if (typeof node.textAutoResize === "string") {
@@ -693,12 +715,22 @@ function guidToString(guid: { sessionID: number; localID: number } | undefined):
   return `${guid.sessionID}:${guid.localID}`;
 }
 
+interface OverrideTextData {
+  characters?: string;
+  characterStyleIDs?: number[];
+  styleOverrideTable?: Array<Record<string, unknown>>;
+  lines?: Array<{ lineType?: string }>;
+}
+
 interface ScopedOverride {
   path: string[];
   text?: string;
+  textData?: OverrideTextData;
   visible?: boolean;
   fillPaints?: FigPaint[];
   strokePaints?: FigPaint[];
+  styleIdForFill?: unknown;
+  styleIdForStrokeFill?: unknown;
   overriddenSymbolId?: string;
   fontName?: { family?: string; style?: string };
   fontSize?: number;
@@ -714,9 +746,12 @@ interface ScopedOverride {
 
 interface DirectNodeOverride {
   text?: string;
+  textData?: OverrideTextData;
   visible?: boolean;
   fillPaints?: FigPaint[];
   strokePaints?: FigPaint[];
+  styleIdForFill?: unknown;
+  styleIdForStrokeFill?: unknown;
   overriddenSymbolId?: string;
   fontName?: { family?: string; style?: string };
   fontSize?: number;
@@ -730,8 +765,7 @@ interface DirectNodeOverride {
   strokeJoin?: string;
 }
 
-function extractOverrideEntries(node: FigNode): ScopedOverride[] {
-  const rawOverrides = node.symbolData?.symbolOverrides as Array<Record<string, unknown>> | undefined;
+function parseOverrideArray(rawOverrides: Array<Record<string, unknown>> | undefined): ScopedOverride[] {
   if (!Array.isArray(rawOverrides) || rawOverrides.length === 0) return [];
 
   const entries: ScopedOverride[] = [];
@@ -742,9 +776,18 @@ function extractOverrideEntries(node: FigNode): ScopedOverride[] {
     if (pathIds.length === 0) continue;
 
     const entry: ScopedOverride = { path: pathIds };
-    const textData = ov.textData as { characters?: string } | undefined;
-    if (textData && typeof textData.characters === "string") {
-      entry.text = textData.characters;
+    const textData = ov.textData as OverrideTextData | undefined;
+    if (textData && typeof textData === "object") {
+      if (typeof textData.characters === "string") {
+        entry.text = textData.characters;
+      }
+      if (
+        Array.isArray(textData.characterStyleIDs) ||
+        Array.isArray(textData.styleOverrideTable) ||
+        Array.isArray(textData.lines)
+      ) {
+        entry.textData = textData;
+      }
     }
     if (typeof ov.visible === "boolean") {
       entry.visible = ov.visible;
@@ -754,6 +797,12 @@ function extractOverrideEntries(node: FigNode): ScopedOverride[] {
     }
     if (Array.isArray(ov.strokePaints)) {
       entry.strokePaints = ov.strokePaints as FigPaint[];
+    }
+    if (ov.styleIdForFill) {
+      entry.styleIdForFill = ov.styleIdForFill;
+    }
+    if (ov.styleIdForStrokeFill) {
+      entry.styleIdForStrokeFill = ov.styleIdForStrokeFill;
     }
     const swappedSym = guidToString(ov.overriddenSymbolID as { sessionID: number; localID: number } | undefined);
     if (swappedSym) {
@@ -797,6 +846,17 @@ function extractOverrideEntries(node: FigNode): ScopedOverride[] {
   return entries;
 }
 
+function extractOverrideEntries(node: FigNode): ScopedOverride[] {
+  // derivedSymbolData provides lower-priority fallback entries; symbolOverrides takes precedence
+  const derived = parseOverrideArray(
+    (node as unknown as { derivedSymbolData?: Array<Record<string, unknown>> }).derivedSymbolData,
+  );
+  const direct = parseOverrideArray(
+    node.symbolData?.symbolOverrides as Array<Record<string, unknown>> | undefined,
+  );
+  return derived.length > 0 ? [...derived, ...direct] : direct;
+}
+
 function resolveDirectOverride(
   overrides: ScopedOverride[] | undefined,
   rawId: string,
@@ -808,9 +868,12 @@ function resolveDirectOverride(
     if (ov.path.length === 1 && (ov.path[0] === rawId || (overrideKey && ov.path[0] === overrideKey))) {
       if (!merged) merged = {};
       if (ov.text !== undefined) merged.text = ov.text;
+      if (ov.textData !== undefined) merged.textData = ov.textData;
       if (ov.visible !== undefined) merged.visible = ov.visible;
       if (ov.fillPaints !== undefined) merged.fillPaints = ov.fillPaints;
       if (ov.strokePaints !== undefined) merged.strokePaints = ov.strokePaints;
+      if (ov.styleIdForFill !== undefined) merged.styleIdForFill = ov.styleIdForFill;
+      if (ov.styleIdForStrokeFill !== undefined) merged.styleIdForStrokeFill = ov.styleIdForStrokeFill;
       if (ov.overriddenSymbolId !== undefined) merged.overriddenSymbolId = ov.overriddenSymbolId;
       if (ov.fontName !== undefined) merged.fontName = ov.fontName;
       if (ov.fontSize !== undefined) merged.fontSize = ov.fontSize;
@@ -1006,10 +1069,19 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
     }
 
     const rawRecord = figNode as unknown as Record<string, unknown>;
-    const effectiveFillPaints =
-      directOverride?.fillPaints ?? resolveStylePaints(doc, rawRecord.styleIdForFill, figNode.fillPaints);
-    const effectiveStrokePaints =
-      directOverride?.strokePaints ?? resolveStylePaints(doc, rawRecord.styleIdForStrokeFill, figNode.strokePaints);
+    const hasDirectFillOverride =
+      directOverride?.fillPaints !== undefined || directOverride?.styleIdForFill !== undefined;
+    const effectiveFillPaints = hasDirectFillOverride
+      ? resolveStylePaints(doc, directOverride?.styleIdForFill, directOverride?.fillPaints) ??
+        resolveStylePaints(doc, rawRecord.styleIdForFill, figNode.fillPaints)
+      : resolveStylePaints(doc, rawRecord.styleIdForFill, figNode.fillPaints);
+
+    const hasDirectStrokeOverride =
+      directOverride?.strokePaints !== undefined || directOverride?.styleIdForStrokeFill !== undefined;
+    const effectiveStrokePaints = hasDirectStrokeOverride
+      ? resolveStylePaints(doc, directOverride?.styleIdForStrokeFill, directOverride?.strokePaints) ??
+        resolveStylePaints(doc, rawRecord.styleIdForStrokeFill, figNode.strokePaints)
+      : resolveStylePaints(doc, rawRecord.styleIdForStrokeFill, figNode.strokePaints);
 
     const textStyleRef = directOverride?.styleIdForText ?? rawRecord.styleIdForText;
     const textStyleGuid = guidToString(
@@ -1017,9 +1089,17 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
     );
     const textStyleNode = textStyleGuid ? doc.nodeMap.get(textStyleGuid) : undefined;
 
+    const mergedTextData = directOverride?.textData
+      ? {
+          ...(figNode.textData ?? {}),
+          ...directOverride.textData,
+        }
+      : figNode.textData;
+
     const hasNodeOverrides =
       effectiveFillPaints !== figNode.fillPaints ||
       effectiveStrokePaints !== figNode.strokePaints ||
+      mergedTextData !== figNode.textData ||
       directOverride?.fontName !== undefined ||
       directOverride?.fontSize !== undefined ||
       directOverride?.lineHeight !== undefined ||
@@ -1036,6 +1116,7 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
           ...figNode,
           fillPaints: effectiveFillPaints,
           strokePaints: effectiveStrokePaints,
+          textData: mergedTextData,
           fontName: directOverride?.fontName ?? textStyleNode?.fontName ?? figNode.fontName,
           fontSize: directOverride?.fontSize ?? textStyleNode?.fontSize ?? figNode.fontSize,
           lineHeight: directOverride?.lineHeight ?? textStyleNode?.lineHeight ?? figNode.lineHeight,
@@ -1137,7 +1218,10 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
       svgPaths,
       svgViewBox: svgPaths ? { w: width, h: height } : undefined,
       text: typeof rawText === "string" ? rawText : undefined,
-      textStyle: extractTextStyle(effectiveFigNode, overriddenText),
+      textStyle: extractTextStyle(doc, effectiveFigNode, overriddenText, {
+        hasNodeFillOverride: hasDirectFillOverride,
+        hasTextStyleOverride: Boolean(directOverride?.textData?.styleOverrideTable),
+      }),
       children: [],
     };
 
@@ -1170,9 +1254,14 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
             normalized.autoLayout = extractAutoLayout(symbolNode);
           }
           if (!normalized.backgroundColor && !normalized.backgroundGradient && !normalized.image) {
-            normalized.backgroundColor = extractSolidColor(symbolNode.fillPaints);
+            const symFills = resolveStylePaints(
+              doc,
+              (symbolNode as unknown as Record<string, unknown>).styleIdForFill,
+              symbolNode.fillPaints,
+            );
+            normalized.backgroundColor = extractSolidColor(symFills);
             if (!normalized.backgroundColor) {
-              normalized.backgroundGradient = extractLinearGradient(symbolNode.fillPaints, width, height);
+              normalized.backgroundGradient = extractLinearGradient(symFills, width, height);
             }
           }
           if (!normalized.borderRadius) {
@@ -1201,6 +1290,16 @@ export function parseFigFile(figPath: string, options: ParseFigOptions = {}): Pa
           } else if (uniform && Math.abs(uniform - 1) > 0.005) {
             scaleRatio = { x: uniform, y: uniform, uniformScale: uniform };
           }
+        }
+      } else if (overrides && overrides.length > 0) {
+        const peeled: ScopedOverride[] = [];
+        for (const ov of overrides) {
+          if (ov.path.length >= 2 && (ov.path[0] === rawId || (overrideKey && ov.path[0] === overrideKey))) {
+            peeled.push({ ...ov, path: ov.path.slice(1) });
+          }
+        }
+        if (peeled.length > 0) {
+          nextOverrides = [...overrides, ...peeled];
         }
       }
 

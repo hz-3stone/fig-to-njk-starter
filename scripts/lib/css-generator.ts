@@ -318,15 +318,39 @@ export class CssCollector {
 
     // 5. Visual styles
     // Flex flow children are positioned by their bounding box in Flexbox (not m02/m12),
-    // so rotations/flips must pivot around center rather than top-left (0 0).
+    // so rotations/flips pivot around center and compensate for the rotated AABB delta
+    // ((w' - w) / 2, (h' - h) / 2) via margin so Flexbox allocates the rotated footprint.
     const isFlexFlowChild = !isAbsoluteInParent && (parentMode === "auto-h" || parentMode === "auto-v");
+    const boxW = node.svgPaths ? Math.max(node.width, 1) : node.width;
+    const boxH = node.svgPaths ? Math.max(node.height, node.borderWidth ?? 1) : node.height;
     if (node.transformMatrix) {
       const [a, b, c, d] = node.transformMatrix;
       decls.push(`transform: matrix(${a}, ${b}, ${c}, ${d}, 0, 0);`);
       decls.push(isFlexFlowChild ? "transform-origin: center;" : "transform-origin: 0 0;");
+      if (isFlexFlowChild && boxW > 0 && boxH > 0) {
+        const rotW = Math.abs(a) * boxW + Math.abs(c) * boxH;
+        const rotH = Math.abs(b) * boxW + Math.abs(d) * boxH;
+        const dx = Math.round(((rotW - boxW) / 2) * 100) / 100;
+        const dy = Math.round(((rotH - boxH) / 2) * 100) / 100;
+        if (Math.abs(dx) >= 0.05 || Math.abs(dy) >= 0.05) {
+          decls.push(`margin: ${dy}px ${dx}px;`);
+        }
+      }
     } else if (node.rotation) {
       decls.push(`transform: rotate(${node.rotation}deg);`);
       decls.push(isFlexFlowChild ? "transform-origin: center;" : "transform-origin: top left;");
+      if (isFlexFlowChild && boxW > 0 && boxH > 0) {
+        const rad = (node.rotation * Math.PI) / 180;
+        const cos = Math.abs(Math.cos(rad));
+        const sin = Math.abs(Math.sin(rad));
+        const rotW = cos * boxW + sin * boxH;
+        const rotH = sin * boxW + cos * boxH;
+        const dx = Math.round(((rotW - boxW) / 2) * 100) / 100;
+        const dy = Math.round(((rotH - boxH) / 2) * 100) / 100;
+        if (Math.abs(dx) >= 0.05 || Math.abs(dy) >= 0.05) {
+          decls.push(`margin: ${dy}px ${dx}px;`);
+        }
+      }
     }
 
     if (node.backgroundColor) {
