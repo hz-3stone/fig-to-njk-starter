@@ -133,8 +133,8 @@ raw.nodeMap.get("450:5197");
 
 公開できるのは、npm の `fig-to-njk-starter` に権限があるアカウントだけです。
 
-1. `package.json` の `version` を上げて、master にマージする
-2. master で `npm publish` を実行する（`prepack` が `dist-lib/` を作ってから公開する）
+1. `package.json` の `version` を上げて、main にマージする
+2. main を最新にして（`git switch main && git pull`）、`npm publish` を実行する（`prepack` が `dist-lib/` を作ってから公開する。npm の二段階認証は、ブラウザで承認する）
 3. `git tag v<版>` を付けて push する
 4. GitHub でそのタグのリリースを作る。リリースを公開すると、GitHub Actions（`publish-github-packages.yml`）が同じ版を GitHub Packages にも `@hz-3stone/fig-to-njk-starter` の名前で公開する（リポジトリの「Packages」に出すため。使う側は npmjs.com の `fig-to-njk-starter` を入れればよい）
 
