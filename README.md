@@ -100,6 +100,37 @@ npm run build
 
 ---
 
+## ライブラリとして使う（`.fig` の読み取りだけを使う）
+
+`.fig` を読む部分（`scripts/lib/fig-parser.ts`）は、ほかのリポジトリから npm のパッケージとして使えます。インストールしたときに `prepare` が JavaScript（`dist-lib/`）に変換します。
+
+```bash
+npm install --save-dev github:hz-3stone/fig-to-njk-starter#v0.3.0
+```
+
+```js
+import { loadFigDocument, parseFigFile, extractImagesToDir, nodeId } from "fig-to-njk-starter/fig-parser";
+
+// 整えたノードの木（非表示のノードは除く。インスタンスはシンボルの中身を展開する）
+const parsed = parseFigFile("design/site.fig");
+
+// .fig に入っているままのノード（非表示のノード・元の transform・インスタンスの上書きのデータを含む）
+const raw = loadFigDocument("design/site.fig");
+raw.nodeMap.get("450:5197");
+```
+
+| 書き出す名前 | 内容 |
+| --- | --- |
+| `parseFigFile(path, options)` | `.fig` を読み、整えたノードの木（`ParsedFigDocument`）を返す |
+| `loadFigDocument(path)` | `.fig` を読み、openfig-core のそのままのドキュメント（`nodeMap`・`childrenMap` など）を返す |
+| `extractImagesToDir(doc, dir, write)` | 埋め込み画像を `<ハッシュ>.<拡張子>` の名前で書き出す |
+| `findFigFile(root, path)` | `design/*.fig` などから `.fig` の場所を探す |
+| `nodeId(node)` | ノードの ID（`450:5197` の形）を返す |
+
+型は `fig-to-njk-starter/types` から読み込めます。
+
+---
+
 ## npm scripts 一覧
 
 | コマンド | 説明 |
@@ -110,6 +141,7 @@ npm run build
 | `npm run build` | `.njk` / CSS / 画像の生成から Eleventy による `dist/` 書き出しまでを一括実行 |
 | `npm run test:fixture` | ダミーデータによるエンドツーエンドビルド検証および Twig 互換構文チェックを実行 |
 | `npm run typecheck` | TypeScript の型チェックを実行 |
+| `npm run build:lib` | `.fig` の読み取りの部分を、ライブラリとして `dist-lib/` に変換（`npm install` のときに自動で実行） |
 
 ---
 

@@ -3,6 +3,7 @@ node_modules/
 
 # Build outputs & temporary parse artifacts
 dist/
+dist-lib/
 tmp/
 
 # Binary design files and extracted assets (keep .gitkeep)
