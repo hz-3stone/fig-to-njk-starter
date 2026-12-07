@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "outDir": "dist-lib",
+    "rootDir": "scripts/lib"
+  },
+  "include": ["scripts/lib/fig-parser.ts", "scripts/lib/types.ts"]
+}

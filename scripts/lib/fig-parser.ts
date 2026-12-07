@@ -1020,9 +1020,20 @@ export interface ParseFigOptions {
   maxDepth?: number;
 }
 
+/**
+ * Load a .fig file and return the raw openfig-core document (nodeMap / childrenMap / blobs) without normalizing.
+ * Use this when you need every node as stored in the file: hidden nodes, untouched transforms,
+ * and INSTANCE nodes with their symbol references and override data.
+ */
+export function loadFigDocument(figPath: string): FigDocument {
+  return parseFig(new Uint8Array(readFileSync(figPath)));
+}
+
+export { nodeId };
+export type { FigDocument, FigNode };
+
 export function parseFigFile(figPath: string, options: ParseFigOptions = {}): ParsedFigDocument {
-  const raw = new Uint8Array(readFileSync(figPath));
-  const doc = parseFig(raw);
+  const doc = loadFigDocument(figPath);
 
   const imageFiles = extractImagesToDir(
     doc,
